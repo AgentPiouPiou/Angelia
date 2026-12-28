@@ -29,6 +29,9 @@ button{margin:.75rem .5rem 0 0;padding:.6rem 1rem;cursor:pointer}
 #preview>*{max-width:100%;margin-top:.75rem}
 #preview img{width:100%}
 #map{width:100%;height:12px;margin-top:.5rem;border:1px solid var(--ink)}
+.quality{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem;margin:.8rem 0}
+.quality span{border:1px solid currentColor;padding:.55rem;display:flex;flex-direction:column;gap:.2rem;font-size:.8rem}
+.quality strong{font-size:1rem}.hint{font-size:.82rem;opacity:.72}
 </style>
 </head>
 <body>
@@ -49,6 +52,12 @@ button{margin:.75rem .5rem 0 0;padding:.6rem 1rem;cursor:pointer}
 <button id="listen">Calibrer et écouter</button><button id="stopRx" class="alt">Arrêter</button>
 <div class="bar"><i id="pRx"></i></div>
 <p id="sRx" role="status">Le calibrage dure 10 secondes. N’émettez rien pendant ce temps.</p>
+<div class="quality" aria-live="polite">
+ <span><b>Indice audio</b> <strong id="qLevel">En attente</strong></span>
+ <span><b>Symboles ambigus</b> <strong id="qBad">0</strong></span>
+ <span><b>Erreurs CRC</b> <strong id="qCrc">0</strong></span>
+</div>
+<p class="hint">Le récepteur surveille le bruit ambiant pendant l’écoute. Un bloc n’est accepté que si son contrôle CRC est valide ; les mesures audio servent à signaler les conditions difficiles, pas à remplacer la vérification d’intégrité.</p>
 <canvas id="map" width="600" height="24" hidden aria-label="Blocs reçus"></canvas>
 <textarea id="output" readonly placeholder="Le texte reçu apparaîtra ici"></textarea>
 <div id="preview"></div>
@@ -163,14 +172,14 @@ $('save').onclick=async()=>{
  }catch(e){$('sRx').textContent='Enregistrement refusé ou impossible ici. La version du zip permet de télécharger.'}
 };
 $('listen').onclick=async()=>{
- closeRx();$('output').value='';$('preview').textContent='';$('save').hidden=true;$('map').hidden=true;bar('pRx',0);
+ closeRx();$('output').value='';$('preview').textContent='';$('save').hidden=true;$('map').hidden=true;bar('pRx',0);badCrc=0;suspect=0;qualitySmooth=0;$('qBad').textContent='0';$('qCrc').textContent='0';$('qLevel').textContent='Calibration';
  let stream;
  try{session('play-and-record');stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}})}
  catch(e){$('sRx').textContent='Micro indisponible. Ouvrez la page dans Chrome ou Safari et autorisez le micro.';return}
  const ctx=new AC();await ctx.resume();awake();
  const m=mode(),F=freqs(m),K=F.length,sr=ctx.sampleRate,calN=Math.ceil(10*sr/H);
  const buf=new Float32Array(N),win=Float32Array.from({length:N},(_,i)=>.5-.5*Math.cos(2*Math.PI*i/N));
- const cal=[],bytes=[];let got=new Map(),noise,cur=-1,cand=-1,candN=0,sum,cs,endN=0,skip=20,tick=0,fid,total=0,done=false;
+ const cal=[],bytes=[];let got=new Map(),noise,cur=-1,cand=-1,candN=0,sum,cs,endN=0,skip=20,tick=0,fid,total=0,done=false,badCrc=0,suspect=0,qualitySmooth=0;
  const rxStarted=performance.now();let lastCount=0,lastRate=0,lastRateAt=rxStarted;
  const add=(a,s)=>s.forEach((v,k)=>a[k]+=v);
  const push=a=>{for(let j=0;j<m.B;j++){let b=0;for(let i=0;i<8;i++){const x=3+2*(8*j+i);if(a[x+1]>a[x])b|=1<<i}bytes.push(b)}};
@@ -194,14 +203,14 @@ $('listen').onclick=async()=>{
    const u=k=>bytes[p+k]<<8|bytes[p+k+1],id=u(2),i=u(4),t=u(6),len=bytes[p+8];
    if(len>m.P||i>=t){p++;continue}
    if(p+11+len>bytes.length)break;
-   if(crc(bytes.slice(p+2,p+9+len))!==u(9+len)){p++;continue}
+   if(crc(bytes.slice(p+2,p+9+len))!==u(9+len)){badCrc++;$('qCrc').textContent=String(badCrc);p++;continue}
    if(id!==fid){fid=id;got.clear();seen=0;$('preview').textContent='';$('output').value=''}
    total=t;got.set(i,bytes.slice(p+9,p+9+len));p+=11+len;
   }
   bytes.splice(0,p);
   if(!total)return;
   bar('pRx',(got.size+bytes.length/(11+m.P))/total);
-  const now=performance.now(),delta=got.size-lastCount,dt=(now-lastRateAt)/1000;
+  $('qBad').textContent=String(suspect);const now=performance.now(),delta=got.size-lastCount,dt=(now-lastRateAt)/1000;
   if(delta>0&&dt>0){const instant=delta/dt;lastRate=lastRate?lastRate*.65+instant*.35:instant;lastCount=got.size;lastRateAt=now}
   const missing=Math.max(0,total-got.size),eta=lastRate>0?fmt(missing/lastRate):'inconnue';
   $('sRx').textContent=missing
@@ -219,16 +228,23 @@ $('listen').onclick=async()=>{
   if(done||skip-->0)return;
   if(!noise){
    cal.push(a);bar('pRx',cal.length/calN);$('sRx').textContent=`Calibrage, encore ${Math.ceil((calN-cal.length)*H/sr)} s.`;
-   if(cal.length>=calN){noise=F.map((_,k)=>cal.map(r=>r[k]).sort((x,y)=>x-y)[Math.floor(cal.length*.98)]);$('sRx').textContent='J’écoute les fréquences. Vous pouvez bouger légèrement le téléphone ; évitez simplement de couvrir le micro.'}
+   if(cal.length>=calN){noise=F.map((_,k)=>cal.map(r=>r[k]).sort((x,y)=>x-y)[Math.floor(cal.length*.98)]);$('qLevel').textContent='Analyse active';$('sRx').textContent='J’écoute les fréquences. Vous pouvez bouger légèrement le téléphone ; évitez simplement de couvrir le micro.'}
    return;
   }
   const s=a.map((v,k)=>Math.max(0,v-noise[k]));
+  // Indicateur qualitatif basé sur l'énergie excédant le bruit de calibration.
+  // Il ne décide jamais seul de l'acceptation d'un bloc.
+  const signal=Math.max(...s),floor=noise.reduce((x,v)=>x+v,0)/noise.length;
+  const snr=20*Math.log10((signal+1e-8)/(floor+1e-8));
+  qualitySmooth=qualitySmooth?qualitySmooth*.88+snr*.12:snr;
+  const q=qualitySmooth>18?'Bonne':qualitySmooth>8?'Moyenne':'Faible';
+  $('qLevel').textContent=q;
   if(!(tick++%4))light(s.map(v=>v?Math.min(1,Math.max(0,(20*Math.log10(v)+80)/60)):0));
   const on=k=>a[k]>noise[k]*3+1e-4;
   endN=on(2)&&s[2]>1.5*Math.max(s[0],s[1])?endN+1:0;
   if(endN===8&&cur>=0){push(sum);cur=-1;scan();if(!done)$('sRx').textContent=total?`Il manque ${total-got.size} blocs. Relancez l’émission, je garde les autres.`:'Fin entendue, rien de lisible. Rapprochez et relancez.';return}
   const c=on(0)&&s[0]>2*s[1]?0:on(1)&&s[1]>2*s[0]?1:-1;
-  if(c<0)return;
+  if(c<0){if(Math.max(s[0],s[1])>1e-4)suspect++;return;}
   const w=s.map(v=>v*Math.abs(s[0]-s[1]));
   if(c===cur){add(sum,w);cand=-1;return}
   if(c!==cand){cand=c;candN=0;cs=Array(K).fill(0)}
