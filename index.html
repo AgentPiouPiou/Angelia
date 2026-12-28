@@ -58,7 +58,7 @@ button{margin:.75rem .5rem 0 0;padding:.6rem 1rem;cursor:pointer}
 <script>
 const $=id=>document.getElementById(id);
 const N=2048,H=512;
-const MODES={u:{B:2,P:64,sym:.08,clk:[16600,16800],end:19550,base:17000,step:75},r:{B:8,P:128,sym:.07,clk:[1400,1600],end:1800,base:2000,step:100}};
+const MODES={u:{B:2,P:64,sym:.12,clk:[16600,16800],end:19550,base:17000,step:75},r:{B:8,P:128,sym:.10,clk:[1400,1600],end:1800,base:2000,step:100}};
 const mode=()=>MODES[$('mode').value];
 // 0 et 1 : horloge, 2 : fin, puis une paire de fréquences par bit
 const freqs=m=>[...m.clk,m.end,...Array.from({length:16*m.B},(_,k)=>m.base+m.step*k)];
@@ -102,7 +102,7 @@ async function prepare(){
  data.set([n.length,...n,t.length,...t]);data.set(bytes,2+n.length+t.length);
  const m=mode();
  if(data.length>65535*m.P)return{error:'Trop gros pour le mode discret. Passez en mode rapide.'};
- return{data,info:`${(bytes.length/1000).toFixed(1).replace('.',',')} Ko, environ ${fmt(Math.ceil(data.length/m.P)*Math.ceil((11+m.P)/m.B)*m.sym)}`};
+ return{data,info:`${(bytes.length/1000).toFixed(1).replace('.',',')} Ko, environ ${fmt(2*Math.ceil(data.length/m.P)*Math.ceil((11+m.P)/m.B)*m.sym)}`};
 }
 const estimate=async()=>{stopTx();if($('file').files[0]){const p=await prepare();$('sTx').textContent=p.error||p.info}};
 $('file').onchange=$('size').onchange=estimate;
@@ -113,7 +113,7 @@ $('send').onclick=async()=>{
  awake();
  const m=mode(),F=freqs(m),sr=tx.sampleRate,n=Math.round(m.sym*sr),ramp=.008*sr,data=p.data,total=Math.ceil(data.length/m.P),id=crc(data),q=[];
  let idx=0,sym=0,next=tx.currentTime+.2,syms=0;
- for(let i=0;i<total;i++)syms+=Math.ceil((11+Math.min(m.P,data.length-i*m.P)+(i?0:2*m.B))/m.B);
+ for(let i=0;i<total;i++)syms+=2*Math.ceil((11+Math.min(m.P,data.length-i*m.P)+(i?0:2*m.B))/m.B);
  const t0=next,dur=syms*m.sym+.8,anim=()=>{
   const elapsed=Math.max(0,tx.currentTime-t0),left=Math.max(0,dur-elapsed);
   bar('pTx',elapsed/dur);
@@ -129,8 +129,14 @@ $('send').onclick=async()=>{
    const f=[...(idx?[]:Array(2*m.B).fill(0x55)),0xA5,0x5A,...body,c>>8,c&255];
    while(f.length%m.B)f.push(0);
    const count=f.length/m.B,o=new Float32Array(count*n);
-   for(let s=0;s<count;s++,sym++){const ks=[sym%2];for(let i=0;i<8*m.B;i++)ks.push(3+2*i+((f[s*m.B+(i>>3)]>>(i&7))&1));q.push([next+s*n/sr,ks]);o.set(tone(ks,n),s*n)}
-   play(o);idx++;
+   const symbols=[];
+   for(let s=0;s<count;s++,sym++){const ks=[sym%2];for(let i=0;i<8*m.B;i++)ks.push(3+2*i+((f[s*m.B+(i>>3)]>>(i&7))&1));symbols.push(ks);o.set(tone(ks,n),s*n)}
+   // Deux copies consécutives de chaque bloc : le récepteur déduplique par index.
+   for(let copy=0;copy<2;copy++){
+    for(let s=0;s<count;s++)q.push([next+s*n/sr,symbols[s]]);
+    play(o);
+   }
+   idx++;
   }
  };
  $('sTx').textContent='Émission en cours, '+p.info+'.';
