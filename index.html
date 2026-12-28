@@ -118,28 +118,56 @@ const hush=new Audio('data:audio/wav;base64,'+btoa('RIFF'+le(8036,4)+'WAVEfmt '+
 const wake=()=>{session('playback');hush.play().catch(()=>{});tx=tx||new AC({sampleRate:FS});tx.resume()};
 $('test').onclick=()=>{stopTx();wake();const o=tx.createOscillator();o.frequency.value=1000;o.connect(tx.destination);o.start();o.stop(tx.currentTime+1);$('sTx').textContent='Bip d’une seconde. Rien ? Vérifiez le mode silencieux et le volume média, ou ouvrez la page dans Safari ou Chrome.'};
 function stopTx(){clearInterval(timer);cancelAnimationFrame(raf);hush.pause();nodes.forEach(s=>{s.onended=null;s.stop()});nodes=[];bar('pTx',0);light(()=>0)}
+// compression sans perte : prédit chaque bit d’après les 0 à 4 octets précédents
+function cm(input,len){
+ // tables arrondies en entiers : mêmes calculs sur tous les appareils
+ const ST=Int16Array.from({length:4096},(_,i)=>Math.round(256*Math.log((i+.5)/(4095.5-i)))),SQ=Uint16Array.from({length:4096},(_,i)=>Math.round(65536/(1+Math.exp((2048-i)/256))));
+ const P=new Uint16Array(6<<18).fill(32768),C=new Uint8Array(6<<18),W=new Float64Array(56).fill(.25),S=[0,0,0,0,0,0,.5],ix=[],un=len!=null,out=[];
+ let c4=0,word=0,x1=0,x2=0xFFFFFFFF,x=0,pos=0;const get=()=>pos<input.length?input[pos++]:255;
+ if(un)for(let i=0;i<4;i++)x=(x*256+get())>>>0;
+ for(let k=0,n=un?len:input.length;k<n;k++){let node=1;
+  for(let b=7;b>=0;b--){let dot=0;
+   for(let o=0;o<6;o++){const i=ix[o]=o<<18|Math.imul(Math.imul(o<4?c4&((1<<8*o)-1):o<5?c4:word,0x2F0B3A49)+node,0x9E3779B1)>>>14;S[o]=ST[P[i]>>>4]/256}
+   for(let j=0;j<7;j++)dot+=W[b*7+j]*S[j];
+   const q=SQ[Math.max(0,Math.min(4095,Math.floor(dot*256)+2048))],mid=x1+Math.floor((x2-x1)*q/65536),bit=un?+(x<=mid):input[k]>>b&1;
+   if(bit)x2=mid;else x1=mid+1;
+   for(let j=0;j<7;j++)W[b*7+j]+=.02*(bit-q/65536)*S[j];
+   for(const i of ix){P[i]+=((bit?65535:0)-P[i])/(C[i]+1.3);if(C[i]<30)C[i]++}
+   while(!((x1^x2)&0xFF000000)){if(un)x=((x<<8)|get())>>>0;else out.push(x2>>>24);x1=(x1<<8)>>>0;x2=((x2<<8)|255)>>>0}
+   node=node<<1|bit}
+  const c=node&255;if(un)out.push(c);c4=((c4<<8)|c)>>>0;word=c>127||(c|32)>96&&(c|32)<123?Math.imul(word+c+1,0x2C9277B5):0}
+ if(!un)out.push(x1>>>24);return Uint8Array.from(out)}
+const load=f=>createImageBitmap(f).catch(async()=>{const im=new Image();im.src=URL.createObjectURL(f);await im.decode();return im});
 async function prepare(){
- const f=$('file').files[0];let name='',type='text/plain',bytes;
+ const f=$('file').files[0];let name='',type='',bytes,note='';
  if(f){
   let blob=f;name=f.name;type=f.type||'application/octet-stream';const max=+$('size').value;
-  if(max&&/^image\/(jpeg|png|webp|heic|bmp)/.test(type))try{
-   const im=await createImageBitmap(f),k=Math.min(1,max/Math.max(im.width,im.height)),c=document.createElement('canvas');
+  if(max&&/^image\/(?!gif|svg)/.test(type))try{
+   const im=await load(f),k=Math.min(1,max/Math.max(im.width,im.height)),c=document.createElement('canvas');
    c.width=Math.max(1,Math.round(im.width*k));c.height=Math.max(1,Math.round(im.height*k));
    const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.drawImage(im,0,0,c.width,c.height);
-   blob=await new Promise(r=>c.toBlob(r,'image/jpeg',.6));type='image/jpeg';name=name.replace(/\.\w+$/,'')+'.jpg';
-  }catch(e){}
+   blob=await new Promise(r=>c.toBlob(r,'image/jpeg',.6));type='image/jpeg';name=name.replace(/\.\w+$/,'')+'.jpg';note=`${c.width} × ${c.height} px, `;
+  }catch(e){note='image non réductible ici, original envoyé, '}
   if(blob.size>4e6)return{error:'Fichier trop gros (4 Mo au plus).'};
   bytes=new Uint8Array(await blob.arrayBuffer());
-  if(window.CompressionStream&&!/^(image|video|audio)\//.test(type)){const z=await pipe(bytes,new CompressionStream('gzip'));if(z.length<bytes.length){bytes=z;type='gz:'+type}}
  }else bytes=enc($('input').value);
+ const size=bytes.length;
+ if(size&&!/^(image|video|audio)\//.test(type)){
+  let best=bytes,tag='';
+  if(window.CompressionStream)try{const z=await pipe(bytes,new CompressionStream('deflate-raw'));if(z.length+4<best.length){best=z;tag='d:'}}catch(e){}
+  if(size<5e5){const z=cm(bytes);if(z.length+8<best.length){best=z;tag='m'+size+':'}}
+  if(tag){bytes=best;type=tag+type}
+ }
  if(!bytes.length)return{error:'Écrivez un texte ou choisissez un fichier.'};
  const n=enc(name).slice(0,100),t=enc(type).slice(0,100),data=new Uint8Array(2+n.length+t.length+bytes.length);
  data.set([n.length,...n,t.length,...t]);data.set(bytes,2+n.length+t.length);
  const m=mode();
  if(data.length>65535*m.P)return{error:'Trop gros pour ce mode. Passez en mode rapide.'};
- return{data,info:`${(bytes.length/1000).toFixed(1).replace('.',',')} Ko, environ ${fmt(Math.ceil(data.length/m.P)*pktLen(m)/FS)}`};
+ return{data,info:`${note}${size>bytes.length?(size/1000).toFixed(1).replace('.',',')+' Ko compressés en ':''}${(bytes.length/1000).toFixed(1).replace('.',',')} Ko, environ ${fmt(Math.ceil(data.length/m.P)*pktLen(m)/FS)}`};
 }
-const estimate=async()=>{stopTx();if($('file').files[0]){const p=await prepare();$('sTx').textContent=p.error||p.info}};
+let asked=0;
+const estimate=async()=>{stopTx();const n=++asked;if(!$('file').files[0]&&!$('input').value)return;$('sTx').textContent='Calcul…';const p=await prepare();if(n===asked)$('sTx').textContent=p.error||p.info};
+$('input').onchange=estimate;
 $('file').onchange=$('size').onchange=estimate;
 $('stopTx').onclick=()=>{stopTx();$('sTx').textContent='Émission arrêtée.'};
 $('send').onclick=async()=>{
@@ -168,7 +196,8 @@ let rx,file,url;
 function closeRx(){if(!rx)return;rx.node.onaudioprocess=null;rx.node.disconnect();rx.source.disconnect();rx.stream.getTracks().forEach(t=>t.stop());rx.ctx.close();rx=null;light(()=>0)}
 async function show(data){
  const nl=data[0],tl=data[1+nl],name=dec(data.slice(1,1+nl));let type=dec(data.slice(2+nl,2+nl+tl)),content=new Uint8Array(data.slice(2+nl+tl));
- if(type.startsWith('gz:')){type=type.slice(3);content=await pipe(content,new DecompressionStream('gzip'))}
+ const z=type.match(/^([dm])(\d*):(.*)$/);
+ if(z){type=z[3];content=z[1]==='d'?await pipe(content,new DecompressionStream('deflate-raw')):cm(content,+z[2])}
  if(!name){$('output').value=dec(content);return}
  file={filename:name,data:new Blob([content],{type})};url=URL.createObjectURL(file.data);
  const kind=type.split('/')[0];
@@ -195,7 +224,7 @@ $('listen').onclick=async()=>{
   if(n<=seen)return;seen=n;
   const d=Array.from({length:n},(_,i)=>got.get(i)).flat(),nl=d[0],tl=d[1+nl],start=2+nl+tl;
   if(tl===undefined||d.length<=start)return;
-  if(!nl){$('output').value=dec(d.slice(start));return}
+  if(!nl){if(!tl)$('output').value=dec(d.slice(start));return}
   const type=dec(d.slice(2+nl,start));if(!type.startsWith('image/'))return;
   let im=$('preview').querySelector('img');if(!im){im=document.createElement('img');$('preview').append(im)}
   URL.revokeObjectURL(im.src);im.src=URL.createObjectURL(new Blob([new Uint8Array(d.slice(start))],{type}));
