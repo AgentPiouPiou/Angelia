@@ -25,13 +25,10 @@ button{margin:.75rem .5rem 0 0;padding:.6rem 1rem;cursor:pointer}
 #send,#listen{background:var(--ink);color:var(--bg)}
 .bar{height:10px;border:1px solid var(--ink);margin-top:1rem}
 .bar i{display:block;height:100%;background:var(--acc);transform-origin:left;transform:scaleX(0)}
-#pRx{transition:transform .15s linear}
+#pRx{transition:transform .5s linear}
 #preview>*{max-width:100%;margin-top:.75rem}
 #preview img{width:100%}
 #map{width:100%;height:12px;margin-top:.5rem;border:1px solid var(--ink)}
-.quality{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem;margin:.8rem 0}
-.quality span{border:1px solid currentColor;padding:.55rem;display:flex;flex-direction:column;gap:.2rem;font-size:.8rem}
-.quality strong{font-size:1rem}.hint{font-size:.82rem;opacity:.72}
 </style>
 </head>
 <body>
@@ -39,7 +36,7 @@ button{margin:.75rem .5rem 0 0;padding:.6rem 1rem;cursor:pointer}
 <h1>Transfert par le son</h1>
 <div id="spec" aria-hidden="true"></div>
 <nav><a href="#emetteur">Émetteur</a><a href="#recepteur">Récepteur</a></nav>
-<label>Mode, le même sur les deux <select id="mode"><option value="u">Discret (ultrason)</option><option value="r">Rapide (audible)</option></select></label>
+<label>Mode, le même sur les deux <select id="mode"><option value="s">Robuste (petits micros, audible)</option><option value="r">Rapide (audible)</option><option value="u">Inaudible (plus de 20 kHz)</option></select></label>
 <section id="emetteur">
 <textarea id="input" placeholder="Écrivez un texte"></textarea>
 <label>Ou une image, une vidéo, un fichier <input type="file" id="file"></label>
@@ -52,12 +49,6 @@ button{margin:.75rem .5rem 0 0;padding:.6rem 1rem;cursor:pointer}
 <button id="listen">Calibrer et écouter</button><button id="stopRx" class="alt">Arrêter</button>
 <div class="bar"><i id="pRx"></i></div>
 <p id="sRx" role="status">Le calibrage dure 10 secondes. N’émettez rien pendant ce temps.</p>
-<div class="quality" aria-live="polite">
- <span><b>Indice audio</b> <strong id="qLevel">En attente</strong></span>
- <span><b>Symboles ambigus</b> <strong id="qBad">0</strong></span>
- <span><b>Erreurs CRC</b> <strong id="qCrc">0</strong></span>
-</div>
-<p class="hint">Le récepteur surveille le bruit ambiant pendant l’écoute. Un bloc n’est accepté que si son contrôle CRC est valide ; les mesures audio servent à signaler les conditions difficiles, pas à remplacer la vérification d’intégrité.</p>
 <canvas id="map" width="600" height="24" hidden aria-label="Blocs reçus"></canvas>
 <textarea id="output" readonly placeholder="Le texte reçu apparaîtra ici"></textarea>
 <div id="preview"></div>
@@ -65,32 +56,68 @@ button{margin:.75rem .5rem 0 0;padding:.6rem 1rem;cursor:pointer}
 </section>
 </main>
 <script>
+const FS=48000,NF=1024,CP=512,SL=NF+CP,CH=2048,HEAD=2560;
+const MODES={s:{lo:32,C:96,P:64,end:1100},r:{lo:64,C:192,P:256,end:2600},u:{lo:430,C:32,P:32,end:20000,cut:19700}};
+function fft(re,im,inv){const n=re.length;for(let i=1,j=0;i<n;i++){let b=n>>1;for(;j&b;b>>=1)j^=b;j|=b;if(i<j){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t}}
+for(let l=2;l<=n;l*=2){const a=(inv?2:-2)*Math.PI/l,wr=Math.cos(a),wi=Math.sin(a);for(let i=0;i<n;i+=l){let cr=1,ci=0;for(let k=i,m=i+l/2;m<i+l;k++,m++){const xr=re[m]*cr-im[m]*ci,xi=re[m]*ci+im[m]*cr;re[m]=re[k]-xr;im[m]=im[k]-xi;re[k]+=xr;im[k]+=xi;const t=cr*wr-ci*wi;ci=cr*wi+ci*wr;cr=t}}}}
+// code convolutif K=7, taux 1/2, décodage de Viterbi souple
+const par=x=>{x^=x>>4;x^=x>>2;x^=x>>1;return x&1};
+function encode(bits){let s=0;const o=[];for(const b of [...bits,0,0,0,0,0,0]){s=(s<<1|b)&127;o.push(par(s&121),par(s&91))}return o}
+function viterbi(l){const n=l.length/2,back=[];let pm=new Float64Array(64).fill(-1e30);pm[0]=0;
+for(let t=0;t<n;t++){const nm=new Float64Array(64).fill(-1e30),bp=new Uint8Array(64);for(let s=0;s<64;s++)for(let b=0;b<2;b++){const r=s<<1|b,q=r&63,v=pm[s]+(par(r&121)?-l[2*t]:l[2*t])+(par(r&91)?-l[2*t+1]:l[2*t+1]);if(v>nm[q]){nm[q]=v;bp[q]=s}}pm=nm;back.push(bp)}
+let s=0;const bits=[];for(let t=n-1;t>=0;t--){bits[t]=s&1;s=back[t][s]}return bits.slice(0,-6)}
+const SCR=(()=>{let x=12345;return Array.from({length:8000},()=>{x^=x<<13;x^=x>>>17;x^=x<<5;return x&1})})();
+const nsym=m=>Math.ceil(((m.P+10)*8+6)/m.C),pktLen=m=>HEAD+(nsym(m)+1)*SL;
+function chirp(m){const f0=m.lo*FS/NF,f1=(m.lo+m.C)*FS/NF,T=CH/FS;return Float32Array.from({length:CH},(_,i)=>{const t=i/FS;return .6*Math.min(1,i/96,(CH-i)/96)*Math.sin(2*Math.PI*(f0*t+(f1-f0)*t*t/(2*T)))})}
+function modulate(by,m){const ns=nsym(m),nb=ns*2*m.C,bits=[];for(const b of by)for(let i=7;i>=0;i--)bits.push(b>>i&1);
+const code=encode(bits),air=new Uint8Array(nb);for(let j=0;j<nb;j++)air[j*389%nb]=(code[j]||0)^SCR[j];
+const out=new Float32Array(pktLen(m)),re=new Float64Array(NF),im=new Float64Array(NF),ph=Array.from({length:m.C},(_,k)=>Math.PI*k*k/m.C),g=.22/Math.sqrt(m.C/2);out.set(chirp(m));
+for(let s=0;s<=ns;s++){re.fill(0);im.fill(0);for(let k=0;k<m.C;k++){if(s){const j=((s-1)*m.C+k)*2;ph[k]+=Math.atan2(air[j+1]?-1:1,air[j]?-1:1)}re[m.lo+k]=Math.cos(ph[k]);im[m.lo+k]=Math.sin(ph[k])}
+fft(re,im,true);for(let n=0;n<SL;n++)out[HEAD+s*SL+n]=Math.max(-.9,Math.min(.9,re[(n+NF-CP)%NF]*g))}if(m.cut)highpass(out,m.cut);return out}
+// supprime tout ce qui est audible dans le signal émis (claquements compris)
+function highpass(o,f){const N=32768,re=new Float64Array(N),im=new Float64Array(N);re.set(o);fft(re,im);const k0=Math.ceil(f*N/FS);for(let k=0;k<N;k++)if(k<k0||k>N-k0)re[k]=im[k]=0;fft(re,im,true);for(let n=0;n<o.length;n++)o[n]=re[n]/N*(.5-.5*Math.cos(Math.PI*Math.min(1,n/96,(o.length-1-n)/96)))}
+function demodulate(x,noise,m,h){const Q=Math.PI/2;let first=h*Q;const ns=nsym(m),nb=ns*2*m.C,llr=new Float64Array(nb);let pr,pi;
+for(let s=0;s<=ns;s++){const re=new Float64Array(NF),im=new Float64Array(NF),at=HEAD+s*SL+CP-96;for(let n=0;n<NF;n++)re[n]=x[at+n];fft(re,im);const R=re.slice(m.lo,m.lo+m.C),I=im.slice(m.lo,m.lo+m.C);
+if(s){const D=[];for(let k=0;k<m.C;k++)D.push(R[k]*pr[k]+I[k]*pi[k],I[k]*pr[k]-R[k]*pi[k]);
+// h nul : rotation commune (immobile) ; sinon suivi par groupes de porteuses (en mouvement)
+const G=h==null?m.C:32;let last=first;for(let g=0;g<m.C;g+=G){const end=Math.min(g+G,m.C);let a=0,b=0;for(let k=g;k<end;k++){const dr=D[2*k],di=D[2*k+1],n=Math.hypot(dr,di)||1e-12,c=dr/n,d=di/n,c2=c*c-d*d,s2=2*c*d;a-=n*(c2*c2-s2*s2);b-=n*2*c2*s2}
+let t=Math.atan2(b,a)/4;if(h!=null){t+=Math.round((last-t)/Q)*Q;last=t;if(!g)first=t}const ct=Math.cos(t),st=Math.sin(t);for(let k=g;k<end;k++){const j=((s-1)*m.C+k)*2;llr[j]=(D[2*k]*ct+D[2*k+1]*st)/noise[k];llr[j+1]=(D[2*k+1]*ct-D[2*k]*st)/noise[k]}}}pr=R;pi=I}
+const soft=new Float64Array(2*((m.P+10)*8+6));for(let j=0;j<soft.length;j++)soft[j]=llr[j*389%nb]*(SCR[j]?-1:1);
+const by=new Uint8Array(m.P+10);viterbi(soft).forEach((b,i)=>by[i>>3]|=b<<(7-(i&7)));return by}
+// synchronisation : corrélation avec le balayage de début de paquet
+const spectrum=w=>{const r=Float64Array.from(w),i=new Float64Array(w.length);fft(r,i);return[r,i]};
+const band=(r,i,m)=>{for(let k=0;k<8192;k++)if(k<8*m.lo-16||k>8*(m.lo+m.C)+16)r[k]=i[k]=0};
+function makeRef(m){const w=new Float64Array(8192);w.set(chirp(m));const[re,im]=spectrum(w);band(re,im,m);let E=0;for(let k=0;k<8192;k++)E+=re[k]**2+im[k]**2;return{re,im,E:E/8192}}
+function findChirp(Xr,Xi,m,ref){const N=8192,r=Float64Array.from(Xr),i=Float64Array.from(Xi),cr=new Float64Array(N),ci=new Float64Array(N);band(r,i,m);
+for(let k=0;k<N;k++){cr[k]=r[k]*ref.re[k]+i[k]*ref.im[k];ci[k]=i[k]*ref.re[k]-r[k]*ref.im[k]}fft(r,i,true);fft(cr,ci,true);
+const p=n=>(r[n]*r[n]+i[n]*i[n])/(N*N);let E=0,best=-1,top=.35;for(let n=0;n<CH;n++)E+=p(n);
+for(let l=0;l<4096;l++){const q=Math.hypot(cr[l],ci[l])/N/Math.sqrt(E*ref.E+1e-20);if(q>top){top=q;best=l}E+=p(l+CH)-p(l)}return best}
+// compense le déplacement des appareils (effet Doppler) en rééchantillonnant le paquet
+const stretch=(x,k)=>Float32Array.from(x,(_,n)=>{const q=n*k,i=Math.floor(q);let y=0;for(let j=i-11;j<=i+12;j++){const d=q-j;y+=(x[j]||0)*(d?Math.sin(Math.PI*d)/(Math.PI*d):1)*(.5+.5*Math.cos(Math.PI*d/12))}return y});
+function receive(x,noise,m,ok){for(const v of [0,1,-1,2,-2,3,-3,4,-4,5,-5,6,-6]){const y=v?stretch(x,1+v*.0003):x;for(const h of v?[null]:[null,0]){const o=demodulate(y,noise,m,h);if(ok(o))return o}}return null}
+</script>
+<script>
 const $=id=>document.getElementById(id);
-const N=2048,H=512;
-const MODES={u:{B:2,P:64,sym:.12,clk:[16600,16800],end:19550,base:17000,step:75},r:{B:8,P:128,sym:.10,clk:[1400,1600],end:1800,base:2000,step:100}};
 const mode=()=>MODES[$('mode').value];
-// 0 et 1 : horloge, 2 : fin, puis une paire de fréquences par bit
-const freqs=m=>[...m.clk,m.end,...Array.from({length:16*m.B},(_,k)=>m.base+m.step*k)];
 const enc=t=>new TextEncoder().encode(t),dec=b=>new TextDecoder().decode(new Uint8Array(b));
 function crc(b){let c=0xFFFF;for(const x of b){c^=x<<8;for(let i=0;i<8;i++)c=(c&0x8000?(c<<1)^0x1021:c<<1)&0xFFFF}return c}
-const fmt=s=>s<90?Math.ceil(s)+' s':s<5400?Math.round(s/60)+' min':(s/3600).toFixed(1).replace('.',',')+' h';
+const fmt=s=>{s=Math.ceil(s);const z=n=>String(n).padStart(2,'0');return s<60?s+' s':s<3600?Math.floor(s/60)+' min '+z(s%60)+' s':Math.floor(s/3600)+' h '+z(Math.floor(s/60)%60)};
 const AC=window.AudioContext||window.webkitAudioContext;
 const awake=()=>navigator.wakeLock?.request('screen').catch(()=>{});
 const session=t=>{try{navigator.audioSession.type=t}catch(e){}};
-let bars=[],order=[];
-function setBars(){const F=freqs(mode());order=F.map((_,i)=>i).sort((a,b)=>F[a]-F[b]);$('spec').textContent='';bars=order.map(()=>$('spec').appendChild(document.createElement('i')))}
-const light=v=>bars.forEach((b,i)=>b.style.height=Math.max(2,(v[order[i]]||0)*94)+'px');
-
+const bars=Array.from({length:64},()=>$('spec').appendChild(document.createElement('i')));
+const light=f=>bars.forEach((b,i)=>b.style.height=Math.max(1,f(i)*94)+'px');
 const bar=(id,v)=>$(id).style.transform=`scaleX(${Math.max(0,Math.min(1,v))})`;
 const pipe=async(b,s)=>new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(s)).arrayBuffer());
 
 /* Émetteur */
 let tx,timer,raf,nodes=[];
 const le=(v,n)=>String.fromCharCode(...Array.from({length:n},(_,i)=>v>>8*i&255));
-const hush=new Audio('data:audio/wav;base64,'+btoa('RIFF'+le(8036,4)+'WAVEfmt '+le(16,4)+le(1,2)+le(1,2)+le(8000,4)+le(8000,4)+le(1,2)+le(8,2)+'data'+le(8000,4)+''.repeat(8000)));hush.loop=true;
-const wake=async()=>{session('playback');hush.play().catch(()=>{});tx=tx||new AC();if(tx.state==='suspended')await tx.resume()};
-$('test').onclick=async()=>{stopTx();await wake();const o=tx.createOscillator();o.frequency.value=1000;o.connect(tx.destination);o.start();o.stop(tx.currentTime+1);$('sTx').textContent='Bip d’une seconde. Rien ? Vérifiez le mode silencieux et le volume média, ou ouvrez la page dans Safari ou Chrome.'};
-function stopTx(){clearInterval(timer);cancelAnimationFrame(raf);hush.pause();nodes.forEach(s=>{s.onended=null;try{s.stop()}catch(e){}});nodes=[];bar('pTx',0);light([])}
+// un son muet en boucle fait passer l’iPhone en mode lecture
+const hush=new Audio('data:audio/wav;base64,'+btoa('RIFF'+le(8036,4)+'WAVEfmt '+le(16,4)+le(1,2)+le(1,2)+le(8000,4)+le(8000,4)+le(1,2)+le(8,2)+'data'+le(8000,4)+'\x80'.repeat(8000)));hush.loop=true;
+const wake=()=>{session('playback');hush.play().catch(()=>{});tx=tx||new AC({sampleRate:FS});tx.resume()};
+$('test').onclick=()=>{stopTx();wake();const o=tx.createOscillator();o.frequency.value=1000;o.connect(tx.destination);o.start();o.stop(tx.currentTime+1);$('sTx').textContent='Bip d’une seconde. Rien ? Vérifiez le mode silencieux et le volume média, ou ouvrez la page dans Safari ou Chrome.'};
+function stopTx(){clearInterval(timer);cancelAnimationFrame(raf);hush.pause();nodes.forEach(s=>{s.onended=null;s.stop()});nodes=[];bar('pTx',0);light(()=>0)}
 async function prepare(){
  const f=$('file').files[0];let name='',type='text/plain',bytes;
  if(f){
@@ -109,70 +136,36 @@ async function prepare(){
  const n=enc(name).slice(0,100),t=enc(type).slice(0,100),data=new Uint8Array(2+n.length+t.length+bytes.length);
  data.set([n.length,...n,t.length,...t]);data.set(bytes,2+n.length+t.length);
  const m=mode();
- if(data.length>65535*m.P)return{error:'Trop gros pour le mode discret. Passez en mode rapide.'};
- return{data,info:`${(bytes.length/1000).toFixed(1).replace('.',',')} Ko, environ ${fmt(2*Math.ceil(data.length/m.P)*Math.ceil((11+m.P)/m.B)*m.sym)}`};
+ if(data.length>65535*m.P)return{error:'Trop gros pour ce mode. Passez en mode rapide.'};
+ return{data,info:`${(bytes.length/1000).toFixed(1).replace('.',',')} Ko, environ ${fmt(Math.ceil(data.length/m.P)*pktLen(m)/FS)}`};
 }
 const estimate=async()=>{stopTx();if($('file').files[0]){const p=await prepare();$('sTx').textContent=p.error||p.info}};
 $('file').onchange=$('size').onchange=estimate;
 $('stopTx').onclick=()=>{stopTx();$('sTx').textContent='Émission arrêtée.'};
 $('send').onclick=async()=>{
- stopTx();await wake();
+ stopTx();wake();
  const p=await prepare();if(p.error){$('sTx').textContent=p.error;return}
  awake();
- const m=mode(),F=freqs(m),sr=tx.sampleRate,n=Math.round(m.sym*sr),ramp=.008*sr,data=p.data,total=Math.ceil(data.length/m.P),id=crc(data),q=[];
- let idx=0,sym=0,next=tx.currentTime+.2,syms=0;
- for(let i=0;i<total;i++)syms+=2*Math.ceil((11+Math.min(m.P,data.length-i*m.P)+(i?0:2*m.B))/m.B);
- const t0=next,dur=syms*m.sym+.8,anim=()=>{
-  const elapsed=Math.max(0,tx.currentTime-t0),left=Math.max(0,dur-elapsed);
-  bar('pTx',elapsed/dur);
-  if(idx<total)$('sTx').textContent=`Émission en cours — ${Math.ceil(left)} s restantes. Bloc ${Math.min(idx+1,total)}/${total}.`;
-  raf=requestAnimationFrame(anim)
- };
- const tone=(ks,len)=>{
-  const o=new Float32Array(len);
-  for(let i=0;i<len;i++){
-   const e=Math.min(1,i/ramp,(len-1-i)/ramp);
-   let v=0;
-   for(let k=0;k<ks.length;k++)v+=(k?1:3)*Math.sin(2*Math.PI*F[ks[k]]*i/sr+Math.PI*k*k/ks.length);
-   o[i]=v*(.5-.5*Math.cos(Math.PI*e))*.12;
-  }
-  return o;
- };
- const play=o=>{const b=tx.createBuffer(1,o.length,sr);b.getChannelData(0).set(o);const s=tx.createBufferSource();s.buffer=b;s.connect(tx.destination);s.onended=()=>nodes.splice(nodes.indexOf(s),1);s.start(next);next+=o.length/sr;nodes.push(s);return s};
+ const m=mode(),data=p.data,total=Math.ceil(data.length/m.P),id=crc(data),tail=.8*FS,dur=(total*pktLen(m)+tail)/FS,an=tx.createAnalyser(),d=new Uint8Array(512);
+ an.fftSize=1024;an.connect(tx.destination);
+ let idx=0,next=tx.currentTime+.2;const t0=next;
+ const play=o=>{const b=tx.createBuffer(1,o.length,FS);b.getChannelData(0).set(o);const s=tx.createBufferSource();s.buffer=b;s.connect(an);s.onended=()=>nodes.splice(nodes.indexOf(s),1);s.start(next);next+=o.length/FS;nodes.push(s);return s};
  const pump=()=>{
-  while(idx<=total&&next<tx.currentTime+4){
-   if(idx===total){q.push([next,[2]]);play(tone([2],Math.round(.8*sr))).onended=()=>{stopTx();bar('pTx',1);$('sTx').textContent='Envoi terminé. Relancez s’il manque des blocs.'};idx++;break}
-   const part=data.subarray(idx*m.P,(idx+1)*m.P),body=[id>>8,id&255,idx>>8,idx&255,total>>8,total&255,part.length,...part],c=crc(body);
-   const f=[...(idx?[]:Array(2*m.B).fill(0x55)),0xA5,0x5A,...body,c>>8,c&255];
-   while(f.length%m.B)f.push(0);
-   const count=f.length/m.B,o=new Float32Array(count*n);
-   const symbols=[];
-   for(let s=0;s<count;s++,sym++){const ks=[sym%2];for(let i=0;i<8*m.B;i++)ks.push(3+2*i+((f[s*m.B+(i>>3)]>>(i&7))&1));symbols.push(ks);o.set(tone(ks,n),s*n)}
-   for(let copy=0;copy<2;copy++){
-    for(let s=0;s<count;s++)q.push([next+s*n/sr,symbols[s]]);
-    play(o);
-   }
-   idx++;
+  while(idx<=total&&next<tx.currentTime+3){
+   if(idx===total){play(Float32Array.from({length:tail},(_,i)=>.6*Math.min(1,i/400,(tail-i)/400)*Math.sin(2*Math.PI*m.end*i/FS))).onended=()=>{stopTx();bar('pTx',1);$('sTx').textContent='Envoi terminé. Relancez s’il manque des blocs.'};idx++;break}
+   const part=data.subarray(idx*m.P,(idx+1)*m.P),by=new Uint8Array(m.P+10);
+   [id,idx,total,part.length].forEach((v,i)=>{by[2*i]=v>>8;by[2*i+1]=v});by.set(part,8);
+   const c=crc(by.subarray(0,m.P+8));by[m.P+8]=c>>8;by[m.P+9]=c;
+   play(modulate(by,m));idx++;
   }
  };
- $('sTx').textContent='Émission en cours, '+p.info+'.';
- pump();anim();
- timer=setInterval(()=>{pump();while(q.length>1&&q[1][0]<=tx.currentTime)q.shift();const v=[];q[0]?.[1].forEach(k=>v[k]=.8);light(v)},50);
+ const anim=()=>{const t=tx.currentTime-t0;bar('pTx',t/dur);$('sTx').textContent=`Émission, temps restant ${fmt(Math.max(0,Math.min(dur,dur-t)))}.`;an.getByteFrequencyData(d);light(j=>d[m.lo+(j*m.C>>6)]/255);raf=requestAnimationFrame(anim)};
+ pump();anim();timer=setInterval(pump,100);
 };
 
 /* Récepteur */
 let rx,file,url;
-function closeRx(){
- if(!rx)return;
- rx.node.onaudioprocess=null;
- try{rx.node.disconnect()}catch(e){}
- try{rx.source.disconnect()}catch(e){}
- try{rx.mute.disconnect()}catch(e){}
- rx.stream.getTracks().forEach(t=>t.stop());
- rx.ctx.close().catch(()=>{});
- rx=null;
- light([]);
-}
+function closeRx(){if(!rx)return;rx.node.onaudioprocess=null;rx.node.disconnect();rx.source.disconnect();rx.stream.getTracks().forEach(t=>t.stop());rx.ctx.close();rx=null;light(()=>0)}
 async function show(data){
  const nl=data[0],tl=data[1+nl],name=dec(data.slice(1,1+nl));let type=dec(data.slice(2+nl,2+nl+tl)),content=new Uint8Array(data.slice(2+nl+tl));
  if(type.startsWith('gz:')){type=type.slice(3);content=await pipe(content,new DecompressionStream('gzip'))}
@@ -190,106 +183,65 @@ $('save').onclick=async()=>{
 };
 $('listen').onclick=async()=>{
  closeRx();$('output').value='';$('preview').textContent='';$('save').hidden=true;$('map').hidden=true;bar('pRx',0);
- let badCrc=0,suspect=0,qualitySmooth=0;
- $('qBad').textContent='0';$('qCrc').textContent='0';$('qLevel').textContent='Calibration';
- let stream;
+ const say=t=>$('sRx').textContent=t;let stream;
  try{session('play-and-record');stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}})}
- catch(e){$('sRx').textContent='Micro indisponible. Ouvrez la page dans Chrome ou Safari et autorisez le micro.';return}
- const ctx=new AC();if(ctx.state==='suspended')await ctx.resume();awake();
- const m=mode(),F=freqs(m),K=F.length,sr=ctx.sampleRate,calN=Math.ceil(10*sr/H);
- const buf=new Float32Array(N),win=Float32Array.from({length:N},(_,i)=>.5-.5*Math.cos(2*Math.PI*i/N));
- const cal=[],bytes=[];let got=new Map(),noise,cur=-1,cand=-1,candN=0,sum,cs,endN=0,skip=20,tick=0,fid,total=0,done=false;
- const rxStarted=performance.now();let lastCount=0,lastRate=0,lastRateAt=rxStarted;
- const add=(a,s)=>s.forEach((v,k)=>a[k]+=v);
- const push=a=>{for(let j=0;j<m.B;j++){let b=0;for(let i=0;i<8;i++){const x=3+2*(8*j+i);if(a[x+1]>a[x])b|=1<<i}bytes.push(b)}};
- let seen=0;
+ catch(e){say('Micro indisponible. Ouvrez la page dans Chrome ou Safari et autorisez le micro.');return}
+ const ctx=new AC({sampleRate:FS});await ctx.resume();awake();
+ const m=mode(),ref=makeRef(m),L=pktLen(m),eb=Math.round(m.end*8192/FS);
+ const buf=new Float32Array(1<<19),noise=new Float64Array(m.C),got=new Map();
+ let len=0,pos=0,hit=-1,cal=0,floor=0,endN=0,fid,total=0,seen=0,eta=0,done=false;
  const peek=()=>{
   let n=0;while(got.has(n))n++;
   if(n<=seen)return;seen=n;
   const d=Array.from({length:n},(_,i)=>got.get(i)).flat(),nl=d[0],tl=d[1+nl],start=2+nl+tl;
   if(tl===undefined||d.length<=start)return;
   if(!nl){$('output').value=dec(d.slice(start));return}
-  const type=dec(d.slice(2+nl,start));
-  if(!type.startsWith('image/'))return;
+  const type=dec(d.slice(2+nl,start));if(!type.startsWith('image/'))return;
   let im=$('preview').querySelector('img');if(!im){im=document.createElement('img');$('preview').append(im)}
-  if(im.src)URL.revokeObjectURL(im.src);
-  im.src=URL.createObjectURL(new Blob([new Uint8Array(d.slice(start))],{type}));
+  URL.revokeObjectURL(im.src);im.src=URL.createObjectURL(new Blob([new Uint8Array(d.slice(start))],{type}));
  };
- const scan=()=>{
-  let p=0;
-  while(p+11<=bytes.length){
-   if(bytes[p]!==0xA5||bytes[p+1]!==0x5A){p++;continue}
-   const u=k=>bytes[p+k]<<8|bytes[p+k+1],id=u(2),i=u(4),t=u(6),len=bytes[p+8];
-   if(len>m.P||i>=t){p++;continue}
-   if(p+11+len>bytes.length)break;
-   if(crc(bytes.slice(p+2,p+9+len))!==u(9+len)){badCrc++;$('qCrc').textContent=String(badCrc);p++;continue}
-   if(id!==fid){fid=id;got.clear();seen=0;$('preview').textContent='';$('output').value=''}
-   total=t;got.set(i,bytes.slice(p+9,p+9+len));p+=11+len;
-  }
-  bytes.splice(0,p);
-  if(!total)return;
-  bar('pRx',(got.size+bytes.length/(11+m.P))/total);
-  $('qBad').textContent=String(suspect);const now=performance.now(),delta=got.size-lastCount,dt=(now-lastRateAt)/1000;
-  if(delta>0&&dt>0){const instant=delta/dt;lastRate=lastRate?lastRate*.65+instant*.35:instant;lastCount=got.size;lastRateAt=now}
-  const missing=Math.max(0,total-got.size),eta=lastRate>0?fmt(missing/lastRate):'inconnue';
-  $('sRx').textContent=missing
-   ? `Réception : ${got.size}/${total} blocs — ${missing} manquants. Temps estimé : ${eta}. Relancez l’émission pour compléter.`
-   : `Tous les blocs reçus (${total}/${total}). Vérification…`;
+ const packet=x=>{
+  let o;const u=i=>o[i]<<8|o[i+1],by=receive(x,noise,m,c=>{o=c;return crc(o.subarray(0,m.P+8))===u(m.P+8)&&u(2)<u(4)&&u(6)<=m.P});
+  if(!by)return;
+  if(u(0)!==fid){fid=u(0);got.clear();seen=0;$('preview').textContent='';$('output').value=''}
+  total=u(4);got.set(u(2),Array.from(by.subarray(8,8+u(6))));eta=ctx.currentTime+(total-1-u(2))*L/FS;
+  bar('pRx',got.size/total);
   const map=$('map'),g=map.getContext('2d'),w=map.width/total;map.hidden=false;g.clearRect(0,0,map.width,24);g.fillStyle=getComputedStyle(map).getPropertyValue('--acc');for(const i of got.keys())g.fillRect(i*w,0,Math.max(1,w),24);
   peek();
   if(got.size<total)return;
   done=true;closeRx();
   const data=Array.from({length:total},(_,i)=>got.get(i)).flat();
-  if(crc(data)!==fid){$('sRx').textContent='Fichier corrompu. Recommencez.';return}
-  $('sRx').textContent='Reçu et vérifié.';show(data);
+  if(crc(data)!==fid){say('Fichier corrompu. Recommencez.');return}
+  say('Reçu et vérifié.');show(data);
  };
- const hop=a=>{
-  if(done||skip-->0)return;
-  if(!noise){
-   cal.push(a);bar('pRx',cal.length/calN);$('sRx').textContent=`Calibrage, encore ${Math.ceil((calN-cal.length)*H/sr)} s.`;
-   if(cal.length>=calN){
-    noise=F.map((_,k)=>{
-     const sorted=cal.map(r=>r[k]).sort((x,y)=>x-y);
-     const p90=sorted[Math.floor(sorted.length*.90)];
-     const med=sorted[Math.floor(sorted.length*.50)];
-     return Math.min(p90,Math.max(med*2,p90*.5));
-    });
-    $('qLevel').textContent='Analyse active';
-    $('sRx').textContent='J’écoute les fréquences. Vous pouvez bouger légèrement le téléphone ; évitez simplement de couvrir le micro.';
+ const pump=()=>{
+  while(!done){
+   if(hit>=0){if(len<hit+L)return;const x=buf.subarray(hit,hit+L);pos=hit+L-512;hit=-1;packet(x);continue}
+   if(len-pos<8192)return;
+   const[r,i]=spectrum(buf.subarray(pos,pos+8192)),pw=k=>r[k]*r[k]+i[k]*i[k],e=pw(eb-1)+pw(eb)+pw(eb+1);
+   light(j=>Math.max(0,Math.min(1,(10*Math.log10(pw(8*(m.lo+(j*m.C>>6)))+1e-12)+20)/60)));
+   if(cal<117){
+    for(let k=0;k<m.C;k++)noise[k]+=pw(8*(m.lo+k));floor+=e;pos+=4096;bar('pRx',++cal/117);say(`Calibrage, encore ${fmt((117-cal)*4096/FS)}.`);
+    if(cal===117){const av=noise.reduce((a,v)=>a+v)/m.C;noise.forEach((v,k)=>noise[k]=v+av+1e-9);bar('pRx',0);say('J’écoute. Vous pouvez lancer l’émission.')}
+    continue;
    }
-   return;
-  }
-  const s=a.map((v,k)=>Math.max(0,v-noise[k]));
-  const signal=Math.max(...s),floor=noise.reduce((x,v)=>x+v,0)/noise.length;
-  const snr=20*Math.log10((signal+1e-8)/(floor+1e-8));
-  qualitySmooth=qualitySmooth?qualitySmooth*.88+snr*.12:snr;
-  const q=qualitySmooth>18?'Bonne':qualitySmooth>8?'Moyenne':'Faible';
-  $('qLevel').textContent=q;
-  if(!(tick++%4))light(s.map(v=>v?Math.min(1,Math.max(0,(20*Math.log10(v)+80)/60)):0));
-  const on=k=>a[k]>noise[k]*2.5+1e-4;
-  endN=on(2)&&s[2]>1.5*Math.max(s[0],s[1])?endN+1:0;
-  if(endN===8&&cur>=0){push(sum);cur=-1;cand=-1;candN=0;scan();if(!done)$('sRx').textContent=total?`Il manque ${total-got.size} blocs. Relancez l’émission, je garde les autres.`:'Fin entendue, rien de lisible. Rapprochez et relancez.';return}
-  const c=on(0)&&s[0]>1.8*s[1]?0:on(1)&&s[1]>1.8*s[0]?1:-1;
-  if(c<0){cand=-1;candN=0;if(Math.max(s[0],s[1])>1e-4)suspect++;return;}
-  const w=s.map(v=>v*Math.max(1e-4,Math.abs(s[0]-s[1])));
-  if(c===cur){add(sum,w);cand=-1;candN=0;return}
-  if(c!==cand){cand=c;candN=0;cs=Array(K).fill(0)}
-  add(cs,w);
-  if(++candN<2)return;
-  if(cur>=0){push(sum);scan()}
-  cur=c;sum=cs;cand=-1;candN=0;
- };
- const source=ctx.createMediaStreamSource(stream),node=ctx.createScriptProcessor(4096,1,1),mute=ctx.createGain();
- mute.gain.value=0;
- node.onaudioprocess=e=>{
-  const x=e.inputBuffer.getChannelData(0);
-  for(let o=0;o+H<=x.length&&!done;o+=H){
-   buf.copyWithin(0,H);buf.set(x.subarray(o,o+H),N-H);const wb=buf.map((v,i)=>v*win[i]);
-   hop(F.map(f=>{const c=2*Math.cos(2*Math.PI*f/sr);let a=0,b=0;for(let i=0;i<N;i++){const v=wb[i]+c*a-b;b=a;a=v}return Math.sqrt(Math.max(0,a*a+b*b-c*a*b))*4/N}));
+   const f=findChirp(r,i,m,ref);
+   if(f>=0){hit=pos+f;continue}
+   // la fin : seule sa fréquence compte, comparée à ses voisines immédiates
+   const near=[-12,-9,-6,6,9,12].reduce((a,d)=>a+pw(eb+d),0)/6;
+   endN=e>30*floor/117&&e>30*near?endN+1:0;
+   if(endN===3){eta=0;say(total?`Il manque ${total-got.size} blocs sur ${total}. Relancez l’émission, je garde les autres.`:'Fin entendue, rien de lisible. Rapprochez et relancez.')}
+   pos+=4096;
   }
  };
- source.connect(node);node.connect(mute);mute.connect(ctx.destination);
- rx={ctx,stream,source,node,mute};
+ const source=ctx.createMediaStreamSource(stream),node=ctx.createScriptProcessor(4096,1,1);
+ node.onaudioprocess=ev=>{
+  const x=ev.inputBuffer.getChannelData(0);
+  if(len+x.length>buf.length){buf.copyWithin(0,pos,len);len-=pos;if(hit>=0)hit-=pos;pos=0}
+  buf.set(x,len);len+=x.length;pump();
+  if(eta&&!done)say(`Réception : ${got.size} blocs sur ${total}, temps restant ${fmt(Math.max(0,eta-ctx.currentTime))}.`);
+ };
+ rx={ctx,stream,source,node};source.connect(node);node.connect(ctx.destination);
 };
 $('stopRx').onclick=()=>{closeRx();$('sRx').textContent='Écoute arrêtée.'};
 function route(){
@@ -297,8 +249,8 @@ function route(){
  $('emetteur').hidden=r;$('recepteur').hidden=!r;
  document.querySelectorAll('nav a').forEach(a=>a.hash===(r?'#recepteur':'#emetteur')?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
 }
-$('mode').onchange=()=>{closeRx();setBars();estimate()};
-onhashchange=route;setBars();route();
+$('mode').onchange=()=>{closeRx();estimate()};
+onhashchange=route;route();
 </script>
 </body>
 </html>
