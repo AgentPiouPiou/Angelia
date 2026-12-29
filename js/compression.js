@@ -69,43 +69,58 @@ function cm(input, len) {
   if (!un) out.push(x1 >>> 24);
   return Uint8Array.from(out);
 }
-// dessins et logos : regroupe les couleurs proches ; null pour une photo
+// Images : regroupe d’abord les couleurs strictement identiques, puis fusionne
+// les couleurs très proches. Chaque pixel est ainsi affecté à une couleur commune.
+// Le format x-pal est volontairement avec perte ; packPixels reste le mode sans perte.
 function palette({ data: d, width: w, height: h }) {
-  const seen = new Map();
+  const exact = new Map();
   for (let i = 0; i < d.length; i += 4) {
-    const k = ((d[i] >> 4) << 8) | ((d[i + 1] >> 4) << 4) | (d[i + 2] >> 4),
-      e = seen.get(k) || [0, 0, 0, 0];
-    e[0] += d[i];
-    e[1] += d[i + 1];
-    e[2] += d[i + 2];
-    e[3]++;
-    seen.set(k, e);
+    const r = d[i], g = d[i + 1], b = d[i + 2];
+    const key = (r << 16) | (g << 8) | b;
+    const item = exact.get(key) || { r: 0, g: 0, b: 0, n: 0 };
+    item.r += r; item.g += g; item.b += b; item.n++;
+    exact.set(key, item);
   }
-  const far = (p, r, g, b) =>
-      Math.abs(p[0] - r) + Math.abs(p[1] - g) + Math.abs(p[2] - b),
-    pal = [];
-  for (const [r, g, b, n] of [...seen.values()].sort((a, b) => b[3] - a[3])) {
-    const c = [Math.round(r / n), Math.round(g / n), Math.round(b / n)];
-    if (pal.length < 32 && pal.every((p) => far(p, ...c) > 48)) pal.push(c);
+  const colors = [...exact.values()].map(v => ({
+    r: Math.round(v.r / v.n), g: Math.round(v.g / v.n),
+    b: Math.round(v.b / v.n), n: v.n,
+  })).sort((a, b) => b.n - a.n);
+  const distance = (a, b) => Math.abs(a.r - b.r) + Math.abs(a.g - b.g) + Math.abs(a.b - b.b);
+  const threshold = 18;
+  const pal = [];
+  const assign = new Map();
+  // Couleurs exactes d’abord, puis fusion des couleurs proches.
+  for (const c of colors) {
+    let best = -1, score = Infinity;
+    for (let j = 0; j < pal.length; j++) {
+      const q = distance(c, pal[j]);
+      if (q < score) { score = q; best = j; }
+    }
+    if (best >= 0 && score <= threshold) {
+      assign.set(`${c.r},${c.g},${c.b}`, best);
+    } else if (pal.length < 256) {
+      assign.set(`${c.r},${c.g},${c.b}`, pal.length);
+      pal.push({ r: c.r, g: c.g, b: c.b, n: c.n });
+    } else if (best >= 0) {
+      assign.set(`${c.r},${c.g},${c.b}`, best);
+    } else return null;
   }
+  if (!pal.length) return null;
+  // Recalcule les couleurs représentatives avec la moyenne pondérée des groupes.
+  const sums = pal.map(() => ({ r: 0, g: 0, b: 0, n: 0 }));
+  for (const c of colors) {
+    const j = assign.get(`${c.r},${c.g},${c.b}`), q = sums[j];
+    q.r += c.r * c.n; q.g += c.g * c.n; q.b += c.b * c.n; q.n += c.n;
+  }
+  pal.forEach((p, j) => { const q = sums[j]; p.r = Math.round(q.r / q.n); p.g = Math.round(q.g / q.n); p.b = Math.round(q.b / q.n); });
   const out = new Uint8Array(5 + 3 * pal.length + w * h);
   out.set([w >> 8, w & 255, h >> 8, h & 255, pal.length]);
-  pal.forEach((p, j) => out.set(p, 5 + 3 * j));
-  let lost = 0;
+  pal.forEach((p, j) => out.set([p.r, p.g, p.b], 5 + 3 * j));
   for (let i = 0, n = 5 + 3 * pal.length; i < d.length; i += 4, n++) {
-    let best = 0,
-      m = 1e9;
-    pal.forEach((p, j) => {
-      const x = far(p, d[i], d[i + 1], d[i + 2]);
-      if (x < m) {
-        m = x;
-        best = j;
-      }
-    });
-    out[n] = best;
-    if (m > 24) lost++;
+    const key = `${d[i]},${d[i + 1]},${d[i + 2]}`;
+    out[n] = assign.get(key) ?? 0;
   }
-  return lost < w * h * 0.02 ? out : null;
+  return out;
 }
 // Sans perte : chaque couleur est notée comme un écart (+x / -x) avec ses voisines.
 // Les couleurs identiques donnent des zéros, que la compression regroupe.

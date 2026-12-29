@@ -79,6 +79,26 @@ $("save").onclick = async () => {
     $("sRx").textContent = "Enregistrement impossible.";
   }
 };
+// Affiche le préfixe contigu déjà reçu, même si la transmission est incomplète.
+// Les fichiers compressés/binaires ne sont pas interprétés avant d’avoir leur intégralité.
+function showPartial(blocks) {
+  const chunks = [];
+  for (let i = 0; blocks.has(i); i++) chunks.push(...blocks.get(i));
+  if (!chunks.length) return;
+  const d = Uint8Array.from(chunks), nl = d[0];
+  if (nl == null || d.length < 2 + nl) return;
+  const tl = d[1 + nl];
+  if (tl == null || d.length < 2 + nl + tl) return;
+  const type = dec(d.slice(2 + nl, 2 + nl + tl));
+  const start = 2 + nl + tl;
+  if (!type || /^[dm]/.test(type) || /^(image|video|audio)\//.test(type)) return;
+  const text = dec(d.slice(start));
+  if (text) {
+    $("output").value = text;
+    $("sRx").textContent = "Aperçu partiel : le contenu reçu est affiché, la transmission n’est pas complète.";
+  }
+}
+
 $("listen").onclick = async () => {
   closeRx();
   $("output").value = "";
@@ -175,11 +195,14 @@ $("listen").onclick = async () => {
     closeRx();
     const data = Array.from({ length: total }, (_, i) => got.get(i)).flat();
     if (crc(data) !== fid) {
-      say("Fichier corrompu. Recommencez.");
+      say("Vérification globale échouée : tentative d’affichage des données récupérées.");
+      showPartial(got);
       return;
     }
     say("Reçu et vérifié.");
-    show(data);
+    show(data).catch(() => {
+      say("Données reçues, mais format non reconnu. Les données récupérées sont conservées autant que possible.");
+    });
   };
   const pump = () => {
     while (!done) {
@@ -230,9 +253,10 @@ $("listen").onclick = async () => {
         eta = 0;
         say(
           total
-            ? `Il manque ${total - got.size} blocs sur ${total}. Relancez.`
+            ? `Il manque ${total - got.size} blocs sur ${total}. Aperçu des données récupérées ci-dessous.`
             : "Rien de lisible. Relancez.",
         );
+        showPartial(got);
       }
       pos += 4096;
     }
