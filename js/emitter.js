@@ -1,5 +1,7 @@
 // Page émetteur : préparer les données puis les jouer
 
+// en milieu bruyant, tout le message est envoyé trois fois
+const passes = () => ($("noisy").checked ? 3 : 1);
 let tx,
   timer,
   raf,
@@ -139,7 +141,7 @@ async function prepare() {
     return { error: "Trop gros pour ce mode. Passez en mode rapide." };
   return {
     data,
-    info: `${note}${size > bytes.length ? (size / 1000).toFixed(1).replace(".", ",") + " Ko compressés en " : ""}${(bytes.length / 1000).toFixed(1).replace(".", ",")} Ko, environ ${fmt((Math.ceil(data.length / m.P) * pktLen(m)) / FS)}`,
+    info: `${note}${size > bytes.length ? (size / 1000).toFixed(1).replace(".", ",") + " Ko compressés en " : ""}${(bytes.length / 1000).toFixed(1).replace(".", ",")} Ko, environ ${fmt((Math.ceil(data.length / m.P) * passes() * pktLen(m)) / FS)}`,
   };
 }
 let asked = 0;
@@ -152,7 +154,7 @@ const estimate = async () => {
   if (n === asked) $("sTx").textContent = p.error || p.info;
 };
 $("input").onchange = estimate;
-$("file").onchange = $("size").onchange = $("lossless").onchange = estimate;
+$("file").onchange = $("size").onchange = $("lossless").onchange = $("noisy").onchange = estimate;
 $("stopTx").onclick = () => {
   stopTx();
   $("sTx").textContent = "Émission arrêtée.";
@@ -169,9 +171,10 @@ $("send").onclick = async () => {
   const m = mode(),
     data = p.data,
     total = Math.ceil(data.length / m.P),
+    count = total * passes(),
     id = crc(data),
     tail = 0.8 * FS,
-    dur = (total * pktLen(m) + tail) / FS,
+    dur = (count * pktLen(m) + tail) / FS,
     an = tx.createAnalyser(),
     d = new Uint8Array(512);
   an.fftSize = 1024;
@@ -192,8 +195,8 @@ $("send").onclick = async () => {
     return s;
   };
   const pump = () => {
-    while (idx <= total && next < tx.currentTime + 3) {
-      if (idx === total) {
+    while (idx <= count && next < tx.currentTime + 3) {
+      if (idx === count) {
         play(
           Float32Array.from(
             { length: tail },
@@ -210,9 +213,10 @@ $("send").onclick = async () => {
         idx++;
         break;
       }
-      const part = data.subarray(idx * m.P, (idx + 1) * m.P),
+      const block = idx % total,
+        part = data.subarray(block * m.P, (block + 1) * m.P),
         by = new Uint8Array(m.P + 10);
-      [id, idx, total, part.length].forEach((v, i) => {
+      [id, block, total, part.length].forEach((v, i) => {
         by[2 * i] = v >> 8;
         by[2 * i + 1] = v;
       });

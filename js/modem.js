@@ -7,8 +7,8 @@ const FS = 48000,
   CH = 2048,
   HEAD = 2560;
 const MODES = {
-  s: { lo: 96, C: 96, P: 64, end: 9600 },
-  r: { lo: 96, C: 192, P: 256, end: 14000 },
+  s: { lo: 32, C: 96, P: 64, end: 1100 },
+  r: { lo: 64, C: 192, P: 256, end: 2600 },
   u: { lo: 430, C: 32, P: 32, end: 20000, cut: 19700 },
 };
 function fft(re, im, inv) {
@@ -166,7 +166,7 @@ function highpass(o, f) {
       (re[n] / N) *
       (0.5 - 0.5 * Math.cos(Math.PI * Math.min(1, n / 96, (o.length - 1 - n) / 96)));
 }
-function demodulate(x, noise, m, h) {
+function demodulate(x, noise, m, h, careful) {
   const Q = Math.PI / 2;
   let first = h * Q;
   const ns = nsym(m),
@@ -217,15 +217,20 @@ function demodulate(x, noise, m, h) {
           const j = (s - 1) * m.C + k;
           x1[j] = D[2 * k] * ct + D[2 * k + 1] * st;
           y1[j] = D[2 * k + 1] * ct - D[2 * k] * st;
+          llr[2 * j] = x1[j] / noise[k];
+          llr[2 * j + 1] = y1[j] / noise[k];
         }
       }
     }
     pr = R;
     pi = I;
   }
-  weigh(x1, y1, noise, m.C, ns, llr);
+  if (careful) weigh(x1, y1, noise, m.C, ns, llr);
   const soft = new Float64Array(2 * ((m.P + 10) * 8 + 6));
   for (let j = 0; j < soft.length; j++) soft[j] = llr[(j * 389) % nb] * (SCR[j] ? -1 : 1);
+  return soft;
+}
+function toBytes(soft, m) {
   const by = new Uint8Array(m.P + 10);
   viterbi(soft).forEach((b, i) => (by[i >> 3] |= b << (7 - (i & 7))));
   return by;
@@ -287,7 +292,7 @@ function findChirp(Xr, Xi, m, ref) {
   const p = (n) => (r[n] * r[n] + i[n] * i[n]) / (N * N);
   let E = 0,
     best = -1,
-    top = 0.28;
+    top = 0.35;
   for (let n = 0; n < CH; n++) E += p(n);
   for (let l = 0; l < 4096; l++) {
     const q = Math.hypot(cr[l], ci[l]) / N / Math.sqrt(E * ref.E + 1e-20);
@@ -314,13 +319,46 @@ const stretch = (x, k) =>
     }
     return y;
   });
-function receive(x, noise, m, ok) {
+// Décodage d’origine d’abord ; les secours pour le bruit ne servent que s’il échoue.
+function receive(x, noise, m, ok, memory = []) {
+  const attempt = (soft) => {
+    const by = toBytes(soft, m);
+    return ok(by) ? by : null;
+  };
+  let by = attempt(demodulate(x, noise, m, null));
+  if (by) return by;
+  const soft = demodulate(x, noise, m, null, true);
+  if ((by = attempt(soft) || combine(soft, memory, attempt))) return by;
+  // appareils en mouvement
   for (const v of [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6]) {
     const y = v ? stretch(x, 1 + v * 0.0003) : x;
-    for (const h of v ? [null] : [null, 0]) {
-      const o = demodulate(y, noise, m, h);
-      if (ok(o)) return o;
-    }
+    if ((by = attempt(demodulate(y, noise, m, v ? null : 0)))) return by;
   }
   return null;
+}
+// Deux copies abîmées d’un même bloc se complètent, car leurs bruits diffèrent :
+// on les additionne avant de décoder.
+function combine(soft, memory, attempt) {
+  const size = soft.reduce((a, v) => a + Math.abs(v), 0) / soft.length || 1,
+    copy = soft.map((v) => v / size);
+  let best = -1,
+    top = 0.12;
+  memory.forEach((old, i) => {
+    let same = 0;
+    for (let j = 0; j < copy.length; j++) same += copy[j] > 0 === old[j] > 0 ? 1 : -1;
+    if (same / copy.length > top) {
+      top = same / copy.length;
+      best = i;
+    }
+  });
+  if (best < 0) {
+    memory.push(copy);
+    if (memory.length > 64) memory.shift();
+    return null;
+  }
+  const sum = memory[best].map((v, j) => v + copy[j]),
+    by = attempt(sum);
+  if (by) memory.splice(best, 1);
+  else memory[best] = sum;
+  return by;
 }
