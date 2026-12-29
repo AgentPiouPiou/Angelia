@@ -3,21 +3,29 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Transfert par le son</title>
-<meta name="claude:search" content="Envoie texte, images, vidéos et fichiers d’un appareil à un autre par le son. Une page émet plusieurs fréquences en parallèle, l’autre calibre le bruit puis décode au micro. Modem acoustique, data over sound.">
+<title>Harpocrate</title>
+<meta name="claude:search" content="Harpocrate : envoie texte, images, vidéos et fichiers d’un appareil à un autre par le son. Une page émet plusieurs fréquences en parallèle, l’autre calibre le bruit puis décode au micro. Modem acoustique, data over sound.">
 <style>
 :root{--bg:#fff;--ink:#000;--acc:#0037ff;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 @media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#000;--ink:#fff;--acc:#6d8bff;color-scheme:dark}}
 :root[data-theme=dark]{--bg:#000;--ink:#fff;--acc:#6d8bff;color-scheme:dark}
 *{box-sizing:border-box;border-radius:0}
+body::before{content:"";position:fixed;inset:-32px;z-index:-1;pointer-events:none;background-image:linear-gradient(rgba(128,128,128,.22) 1px,transparent 1px),linear-gradient(90deg,rgba(128,128,128,.22) 1px,transparent 1px);background-size:32px 32px;animation:grille 4s linear infinite}
+@keyframes grille{to{transform:translate(32px,32px)}}
+@media(prefers-reduced-motion:reduce){body::before{animation:none}}
+footer{text-align:center;padding:2rem 0 1rem;font-size:.85rem}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 Helvetica,Arial,sans-serif}
 main{max-width:34rem;margin:auto;padding:1rem}
-h1{font-size:1rem;margin:0 0 .75rem}
-#spec{display:flex;align-items:flex-end;height:6rem;overflow:hidden;border-bottom:1px solid}
+h1{font-size:2.75rem;line-height:1.1;text-align:center;margin:.5rem 0 0}
+input[type=file]{width:100%;border:1px dashed var(--ink);padding:.75rem}
+input[type=file]::file-selector-button{font:inherit;font-weight:700;background:var(--ink);color:var(--bg);border:0;padding:.6rem 1rem;margin-right:.75rem;cursor:pointer}
+#spec{display:flex;align-items:flex-end;height:2rem;overflow:hidden;border-bottom:1px solid}
 #spec i{flex:1;height:1px;background:var(--ink)}
-nav{display:flex;gap:1.5rem;border-bottom:1px solid;margin-bottom:1rem}
-nav a{color:inherit;text-decoration:none;padding:.75rem 0 .5rem;border-bottom:4px solid transparent}
-nav a[aria-current]{border-color:var(--ink);font-weight:700}
+nav{display:flex;position:relative;border-bottom:1px solid;margin-bottom:1rem}
+nav::after{content:"";position:absolute;left:0;bottom:-1px;width:50%;height:4px;background:var(--ink);transition:transform .35s cubic-bezier(.4,0,.2,1)}
+nav:has(a[href="#recepteur"][aria-current])::after{transform:translateX(100%)}
+nav a{color:inherit;text-decoration:none;padding:.75rem 0;flex:1;text-align:center}
+nav a[aria-current]{font-weight:700}
 textarea,select,input,button{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--ink);padding:.5rem;max-width:100%}
 textarea{width:100%;min-height:7rem}
 label{display:block;margin:.75rem 0}
@@ -29,31 +37,41 @@ button{margin:.75rem .5rem 0 0;padding:.6rem 1rem;cursor:pointer}
 #preview>*{max-width:100%;margin-top:.75rem}
 #preview img{width:100%}
 #map{width:100%;height:12px;margin-top:.5rem;border:1px solid var(--ink)}
+button,select,textarea,nav a,input[type=file]::file-selector-button{transition:transform .15s,box-shadow .2s,border-color .2s,color .2s}
+@media(hover:hover){button:hover{transform:translateY(-2px);box-shadow:0 3px 0 var(--acc)}}
+button:active,nav a:active,input[type=file]::file-selector-button:active{transform:scale(.93);box-shadow:none}
+textarea:focus,select:focus{box-shadow:4px 4px 0 var(--acc)}
+h1{animation:entree .6s both}
+section,#preview>*,#save{animation:entree .35s both}
+#spec i{transition:height .08s}
+@keyframes entree{from{opacity:0;transform:translateY(8px)}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
-<body>
+<body ontouchstart="">
 <main>
-<h1>Transfert par le son</h1>
+<h1>Harpocrate</h1>
 <div id="spec" aria-hidden="true"></div>
 <nav><a href="#emetteur">Émetteur</a><a href="#recepteur">Récepteur</a></nav>
-<label>Mode, le même sur les deux <select id="mode"><option value="s">Robuste (petits micros, audible)</option><option value="r">Rapide (audible)</option><option value="u">Inaudible (plus de 20 kHz)</option></select></label>
+<label>Mode <select id="mode"><option value="s">Robuste</option><option value="r">Rapide</option><option value="u">Inaudible</option></select></label>
 <section id="emetteur">
-<textarea id="input" placeholder="Écrivez un texte"></textarea>
-<label>Ou une image, une vidéo, un fichier <input type="file" id="file"></label>
-<label>Taille des images <select id="size"><option value="160">Miniature, la plus rapide</option><option value="480">Moyenne</option><option value="0">Originale</option></select></label>
+<textarea id="input" placeholder="Texte"></textarea>
+<label><input type="file" id="file" aria-label="Fichier"></label>
+<label>Image <select id="size"><option value="160">Miniature</option><option value="480">Moyenne</option><option value="0">Originale</option></select></label>
 <button id="send">Émettre</button><button id="stopTx" class="alt">Arrêter</button><button id="test">Tester le son</button>
 <div class="bar"><i id="pTx"></i></div>
-<p id="sTx" role="status">Lancez d’abord le récepteur. Volume élevé, sans Bluetooth.</p>
+<p id="sTx" role="status"></p>
 </section>
 <section id="recepteur">
 <button id="listen">Calibrer et écouter</button><button id="stopRx" class="alt">Arrêter</button>
 <div class="bar"><i id="pRx"></i></div>
-<p id="sRx" role="status">Le calibrage dure 10 secondes. N’émettez rien pendant ce temps.</p>
+<p id="sRx" role="status"></p>
 <canvas id="map" width="600" height="24" hidden aria-label="Blocs reçus"></canvas>
-<textarea id="output" readonly placeholder="Le texte reçu apparaîtra ici"></textarea>
+<textarea id="output" readonly placeholder="Texte reçu"></textarea>
 <div id="preview"></div>
 <button id="save" hidden>Enregistrer le fichier</button>
 </section>
+<footer>Codé avec ❤️ par Mathys</footer>
 </main>
 <script>
 const FS=48000,NF=1024,CP=512,SL=NF+CP,CH=2048,HEAD=2560;
@@ -106,7 +124,7 @@ const AC=window.AudioContext||window.webkitAudioContext;
 const awake=()=>navigator.wakeLock?.request('screen').catch(()=>{});
 const session=t=>{try{navigator.audioSession.type=t}catch(e){}};
 const bars=Array.from({length:64},()=>$('spec').appendChild(document.createElement('i')));
-const light=f=>bars.forEach((b,i)=>b.style.height=Math.max(1,f(i)*94)+'px');
+const light=f=>bars.forEach((b,i)=>b.style.height=Math.max(1,f(i)*32)+'px');
 const bar=(id,v)=>$(id).style.transform=`scaleX(${Math.max(0,Math.min(1,v))})`;
 const pipe=async(b,s)=>new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(s)).arrayBuffer());
 
@@ -116,7 +134,7 @@ const le=(v,n)=>String.fromCharCode(...Array.from({length:n},(_,i)=>v>>8*i&255))
 // un son muet en boucle fait passer l’iPhone en mode lecture
 const hush=new Audio('data:audio/wav;base64,'+btoa('RIFF'+le(8036,4)+'WAVEfmt '+le(16,4)+le(1,2)+le(1,2)+le(8000,4)+le(8000,4)+le(1,2)+le(8,2)+'data'+le(8000,4)+'\x80'.repeat(8000)));hush.loop=true;
 const wake=()=>{session('playback');hush.play().catch(()=>{});tx=tx||new AC({sampleRate:FS});tx.resume()};
-$('test').onclick=()=>{stopTx();wake();const o=tx.createOscillator();o.frequency.value=1000;o.connect(tx.destination);o.start();o.stop(tx.currentTime+1);$('sTx').textContent='Bip d’une seconde. Rien ? Vérifiez le mode silencieux et le volume média, ou ouvrez la page dans Safari ou Chrome.'};
+$('test').onclick=()=>{stopTx();wake();const o=tx.createOscillator();o.frequency.value=1000;o.connect(tx.destination);o.start();o.stop(tx.currentTime+1);$('sTx').textContent='Bip…'};
 function stopTx(){clearInterval(timer);cancelAnimationFrame(raf);hush.pause();nodes.forEach(s=>{s.onended=null;s.stop()});nodes=[];bar('pTx',0);light(()=>0)}
 // compression sans perte : prédit chaque bit d’après les 0 à 4 octets précédents
 function cm(input,len){
@@ -180,7 +198,7 @@ $('send').onclick=async()=>{
  const play=o=>{const b=tx.createBuffer(1,o.length,FS);b.getChannelData(0).set(o);const s=tx.createBufferSource();s.buffer=b;s.connect(an);s.onended=()=>nodes.splice(nodes.indexOf(s),1);s.start(next);next+=o.length/FS;nodes.push(s);return s};
  const pump=()=>{
   while(idx<=total&&next<tx.currentTime+3){
-   if(idx===total){play(Float32Array.from({length:tail},(_,i)=>.6*Math.min(1,i/400,(tail-i)/400)*Math.sin(2*Math.PI*m.end*i/FS))).onended=()=>{stopTx();bar('pTx',1);$('sTx').textContent='Envoi terminé. Relancez s’il manque des blocs.'};idx++;break}
+   if(idx===total){play(Float32Array.from({length:tail},(_,i)=>.6*Math.min(1,i/400,(tail-i)/400)*Math.sin(2*Math.PI*m.end*i/FS))).onended=()=>{stopTx();bar('pTx',1);$('sTx').textContent='Envoi terminé.'};idx++;break}
    const part=data.subarray(idx*m.P,(idx+1)*m.P),by=new Uint8Array(m.P+10);
    [id,idx,total,part.length].forEach((v,i)=>{by[2*i]=v>>8;by[2*i+1]=v});by.set(part,8);
    const c=crc(by.subarray(0,m.P+8));by[m.P+8]=c>>8;by[m.P+9]=c;
@@ -208,13 +226,13 @@ $('save').onclick=async()=>{
  try{
   if(window.claude?.use){const d=await claude.use('downloads');if(!d)throw 0;await d.save(file)}
   else{const a=document.createElement('a');a.href=url;a.download=file.filename;a.click()}
- }catch(e){$('sRx').textContent='Enregistrement refusé ou impossible ici. La version du zip permet de télécharger.'}
+ }catch(e){$('sRx').textContent='Enregistrement impossible.'}
 };
 $('listen').onclick=async()=>{
  closeRx();$('output').value='';$('preview').textContent='';$('save').hidden=true;$('map').hidden=true;bar('pRx',0);
  const say=t=>$('sRx').textContent=t;let stream;
  try{session('play-and-record');stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}})}
- catch(e){say('Micro indisponible. Ouvrez la page dans Chrome ou Safari et autorisez le micro.');return}
+ catch(e){say('Micro indisponible : ouvrez dans Chrome ou Safari.');return}
  const ctx=new AC({sampleRate:FS});await ctx.resume();awake();
  const m=mode(),ref=makeRef(m),L=pktLen(m),eb=Math.round(m.end*8192/FS);
  const buf=new Float32Array(1<<19),noise=new Float64Array(m.C),got=new Map();
@@ -251,7 +269,7 @@ $('listen').onclick=async()=>{
    light(j=>Math.max(0,Math.min(1,(10*Math.log10(pw(8*(m.lo+(j*m.C>>6)))+1e-12)+20)/60)));
    if(cal<117){
     for(let k=0;k<m.C;k++)noise[k]+=pw(8*(m.lo+k));floor+=e;pos+=4096;bar('pRx',++cal/117);say(`Calibrage, encore ${fmt((117-cal)*4096/FS)}.`);
-    if(cal===117){const av=noise.reduce((a,v)=>a+v)/m.C;noise.forEach((v,k)=>noise[k]=v+av+1e-9);bar('pRx',0);say('J’écoute. Vous pouvez lancer l’émission.')}
+    if(cal===117){const av=noise.reduce((a,v)=>a+v)/m.C;noise.forEach((v,k)=>noise[k]=v+av+1e-9);bar('pRx',0);say('J’écoute.')}
     continue;
    }
    const f=findChirp(r,i,m,ref);
@@ -259,7 +277,7 @@ $('listen').onclick=async()=>{
    // la fin : seule sa fréquence compte, comparée à ses voisines immédiates
    const near=[-12,-9,-6,6,9,12].reduce((a,d)=>a+pw(eb+d),0)/6;
    endN=e>30*floor/117&&e>30*near?endN+1:0;
-   if(endN===3){eta=0;say(total?`Il manque ${total-got.size} blocs sur ${total}. Relancez l’émission, je garde les autres.`:'Fin entendue, rien de lisible. Rapprochez et relancez.')}
+   if(endN===3){eta=0;say(total?`Il manque ${total-got.size} blocs sur ${total}. Relancez.`:'Rien de lisible. Relancez.')}
    pos+=4096;
   }
  };
