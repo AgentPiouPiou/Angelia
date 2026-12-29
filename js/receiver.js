@@ -106,7 +106,8 @@ $("listen").onclick = async () => {
     eb = Math.round((m.end * 8192) / FS);
   const buf = new Float32Array(1 << 19),
     noise = new Float64Array(m.C),
-    got = new Map();
+    got = new Map(),
+    heard = [];
   let len = 0,
     pos = 0,
     hit = -1,
@@ -149,7 +150,7 @@ $("listen").onclick = async () => {
         o = c;
         return crc(o.subarray(0, m.P + 8)) === u(m.P + 8) && u(2) < u(4) && u(6) <= m.P;
       });
-    if (!by) return;
+    if (!by) return false;
     if (u(0) !== fid) {
       fid = u(0);
       got.clear();
@@ -185,9 +186,11 @@ $("listen").onclick = async () => {
       if (hit >= 0) {
         if (len < hit + L) return;
         const x = buf.subarray(hit, hit + L);
+        const start = hit;
         pos = hit + L - 512;
         hit = -1;
-        packet(x);
+        // fausse détection : on reprend la recherche juste après
+        if (packet(x) === false) pos = start + 2048;
         continue;
       }
       if (len - pos < 8192) return;
@@ -204,12 +207,14 @@ $("listen").onclick = async () => {
         ),
       );
       if (cal < 117) {
-        for (let k = 0; k < m.C; k++) noise[k] += pw(8 * (m.lo + k));
+        heard.push(Array.from({ length: m.C }, (_, k) => pw(8 * (m.lo + k))));
         floor += e;
         pos += 4096;
         bar("pRx", ++cal / 117);
         say(`Calibrage, encore ${fmt(((117 - cal) * 4096) / FS)}.`);
         if (cal === 117) {
+          // médiane : une phrase dite pendant le calibrage ne fausse rien
+          noise.forEach((_, k) => (noise[k] = heard.map((w) => w[k]).sort((a, b) => a - b)[58]));
           const av = noise.reduce((a, v) => a + v) / m.C;
           noise.forEach((v, k) => (noise[k] = v + av + 1e-9));
           bar("pRx", 0);

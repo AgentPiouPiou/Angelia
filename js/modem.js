@@ -7,8 +7,8 @@ const FS = 48000,
   CH = 2048,
   HEAD = 2560;
 const MODES = {
-  s: { lo: 32, C: 96, P: 64, end: 1100 },
-  r: { lo: 64, C: 192, P: 256, end: 2600 },
+  s: { lo: 96, C: 96, P: 64, end: 9600 },
+  r: { lo: 96, C: 192, P: 256, end: 14000 },
   u: { lo: 430, C: 32, P: 32, end: 20000, cut: 19700 },
 };
 function fft(re, im, inv) {
@@ -171,7 +171,9 @@ function demodulate(x, noise, m, h) {
   let first = h * Q;
   const ns = nsym(m),
     nb = ns * 2 * m.C,
-    llr = new Float64Array(nb);
+    llr = new Float64Array(nb),
+    x1 = new Float64Array(ns * m.C),
+    y1 = new Float64Array(ns * m.C);
   let pr, pi;
   for (let s = 0; s <= ns; s++) {
     const re = new Float64Array(NF),
@@ -212,20 +214,42 @@ function demodulate(x, noise, m, h) {
         const ct = Math.cos(t),
           st = Math.sin(t);
         for (let k = g; k < end; k++) {
-          const j = ((s - 1) * m.C + k) * 2;
-          llr[j] = (D[2 * k] * ct + D[2 * k + 1] * st) / noise[k];
-          llr[j + 1] = (D[2 * k + 1] * ct - D[2 * k] * st) / noise[k];
+          const j = (s - 1) * m.C + k;
+          x1[j] = D[2 * k] * ct + D[2 * k + 1] * st;
+          y1[j] = D[2 * k + 1] * ct - D[2 * k] * st;
         }
       }
     }
     pr = R;
     pi = I;
   }
+  weigh(x1, y1, noise, m.C, ns, llr);
   const soft = new Float64Array(2 * ((m.P + 10) * 8 + 6));
   for (let j = 0; j < soft.length; j++) soft[j] = llr[(j * 389) % nb] * (SCR[j] ? -1 : 1);
   const by = new Uint8Array(m.P + 10);
   viterbi(soft).forEach((b, i) => (by[i >> 3] |= b << (7 - (i & 7))));
   return by;
+}
+// Confiance accordée à chaque bit : faible pour les symboles et les fréquences
+// brouillés par un bruit passager (voix, porte, vaisselle).
+function weigh(x, y, noise, C, ns, llr) {
+  const size = x.map((v, j) => Math.hypot(v, y[j]) || 1e-12),
+    symbol = new Float64Array(ns).fill(0.02),
+    carrier = new Float64Array(C).fill(0.02);
+  size.forEach((v, j) => {
+    const off = 1 - (Math.abs(x[j]) + Math.abs(y[j])) / v / Math.SQRT2;
+    symbol[(j / C) | 0] += off / C;
+    carrier[j % C] += off / ns;
+  });
+  const gain = Array.from({ length: C }, (_, k) =>
+    Array.from({ length: ns }, (_, s) => size[s * C + k]).sort((a, b) => a - b)[ns >> 1],
+  );
+  size.forEach((v, j) => {
+    const k = j % C,
+      w = gain[k] / noise[k] / symbol[(j / C) | 0] / carrier[k] / v;
+    llr[2 * j] = x[j] * w;
+    llr[2 * j + 1] = y[j] * w;
+  });
 }
 // synchronisation : corrélation avec le balayage de début de paquet
 const spectrum = (w) => {
@@ -263,7 +287,7 @@ function findChirp(Xr, Xi, m, ref) {
   const p = (n) => (r[n] * r[n] + i[n] * i[n]) / (N * N);
   let E = 0,
     best = -1,
-    top = 0.35;
+    top = 0.28;
   for (let n = 0; n < CH; n++) E += p(n);
   for (let l = 0; l < 4096; l++) {
     const q = Math.hypot(cr[l], ci[l]) / N / Math.sqrt(E * ref.E + 1e-20);
