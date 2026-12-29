@@ -1,0 +1,252 @@
+:root {
+  --bg: #fff;
+  --ink: #000;
+  --acc: #0037ff;
+  color-scheme: light;
+  box-sizing: border-box;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #000;
+    --ink: #fff;
+    --acc: #6d8bff;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #000;
+  --ink: #fff;
+  --acc: #6d8bff;
+  color-scheme: dark;
+}
+* {
+  box-sizing: border-box;
+  border-radius: 0;
+}
+body::before {
+  content: "";
+  position: fixed;
+  inset: -32px;
+  z-index: -1;
+  pointer-events: none;
+  background-image: linear-gradient(rgba(128, 128, 128, 0.22) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(128, 128, 128, 0.22) 1px, transparent 1px);
+  background-size: 32px 32px;
+  animation: grille 4s linear infinite;
+}
+@keyframes grille {
+  to {
+    transform: translate(32px, 32px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  body::before {
+    animation: none;
+  }
+}
+footer {
+  margin-top: auto;
+  text-align: center;
+  padding-top: 2rem;
+  font-size: 0.85rem;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font:
+    16px/1.4 Helvetica,
+    Arial,
+    sans-serif;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+html {
+  height: 100%;
+}
+:root {
+  --ok: #16a34a;
+}
+main {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  width: 100%;
+  max-width: 34rem;
+  margin: 0 auto;
+  padding: 1rem;
+}
+h1 {
+  font-size: 2.75rem;
+  line-height: 1.1;
+  text-align: center;
+  margin: 0.5rem 0 0.85rem;
+}
+input[type="file"] {
+  width: 100%;
+  border: 1px dashed var(--ink);
+  padding: 0.75rem;
+}
+input[type="file"]::file-selector-button {
+  font: inherit;
+  font-weight: 700;
+  background: var(--ink);
+  color: var(--bg);
+  border: 0;
+  padding: 0.6rem 1rem;
+  margin-right: 0.75rem;
+  cursor: pointer;
+}
+#spec {
+  display: flex;
+  align-items: flex-end;
+  height: 2rem;
+  overflow: hidden;
+  border-bottom: 1px solid;
+}
+#spec i {
+  flex: 1;
+  height: 1px;
+  background: var(--ok);
+}
+nav {
+  display: flex;
+  position: relative;
+  border-bottom: 1px solid;
+  margin-bottom: 1rem;
+}
+nav::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: -1px;
+  width: 50%;
+  height: 4px;
+  background: var(--ink);
+  transition: transform 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+}
+nav:has(a[href="#recepteur"][aria-current])::after {
+  transform: translateX(100%);
+}
+nav a {
+  color: inherit;
+  text-decoration: none;
+  padding: 0.75rem 0;
+  flex: 1;
+  text-align: center;
+}
+nav a[aria-current] {
+  font-weight: 700;
+}
+textarea,
+select,
+input,
+button {
+  font: inherit;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--ink);
+  padding: 0.5rem;
+  max-width: 100%;
+}
+textarea {
+  width: 100%;
+  min-height: 7rem;
+}
+label {
+  display: block;
+  margin: 0.75rem 0;
+}
+button {
+  margin: 0.75rem 0.5rem 0 0;
+  padding: 0.6rem 1rem;
+  cursor: pointer;
+}
+#send,
+#listen {
+  background: var(--ink);
+  color: var(--bg);
+}
+.bar {
+  height: 10px;
+  border: 1px solid var(--ink);
+  margin-top: 1rem;
+}
+.bar i {
+  display: block;
+  height: 100%;
+  background: var(--ok);
+  transform-origin: left;
+  transform: scaleX(0);
+}
+#pRx {
+  transition: transform 0.5s linear;
+}
+#preview > * {
+  max-width: 100%;
+  margin-top: 0.75rem;
+}
+#preview img {
+  width: 100%;
+}
+#map {
+  width: 100%;
+  height: 12px;
+  margin-top: 0.5rem;
+  border: 1px solid var(--ink);
+}
+button,
+select,
+textarea,
+nav a,
+input[type="file"]::file-selector-button {
+  transition:
+    transform 0.15s,
+    box-shadow 0.2s,
+    border-color 0.2s,
+    color 0.2s;
+}
+@media (hover: hover) {
+  button:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 3px 0 var(--acc);
+  }
+}
+button:active,
+nav a:active,
+input[type="file"]::file-selector-button:active {
+  transform: scale(0.93);
+  box-shadow: none;
+}
+textarea:focus,
+select:focus {
+  box-shadow: 4px 4px 0 var(--acc);
+}
+h1 {
+  animation: entree 0.6s both;
+}
+section,
+#preview > *,
+#save {
+  animation: entree 0.35s both;
+}
+#spec i {
+  transition: height 0.08s;
+}
+@keyframes entree {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
