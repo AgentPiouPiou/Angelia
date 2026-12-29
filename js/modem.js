@@ -104,7 +104,7 @@ const SCR = (() => {
     return x & 1;
   });
 })();
-const nsym = (m) => Math.ceil(((m.P + 10) * 8 + 6) / m.C),
+const nsym = (m) => Math.ceil(((m.P + 14) * 8 + 6) / m.C),
   pktLen = (m) => HEAD + (nsym(m) + 1) * SL;
 function chirp(m) {
   const f0 = (m.lo * FS) / NF,
@@ -226,12 +226,12 @@ function demodulate(x, noise, m, h, careful) {
     pi = I;
   }
   if (careful) weigh(x1, y1, noise, m.C, ns, llr);
-  const soft = new Float64Array(2 * ((m.P + 10) * 8 + 6));
+  const soft = new Float64Array(2 * ((m.P + 14) * 8 + 6));
   for (let j = 0; j < soft.length; j++) soft[j] = llr[(j * 389) % nb] * (SCR[j] ? -1 : 1);
   return soft;
 }
 function toBytes(soft, m) {
-  const by = new Uint8Array(m.P + 10);
+  const by = new Uint8Array(m.P + 14);
   viterbi(soft).forEach((b, i) => (by[i >> 3] |= b << (7 - (i & 7))));
   return by;
 }

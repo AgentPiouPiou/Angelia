@@ -154,6 +154,32 @@ $("listen").onclick = async () => {
       return;
     }
     const type = dec(d.slice(2 + nl, start));
+    // Le format palette contient les dimensions et la palette avant les pixels :
+    // on peut donc dessiner les pixels déjà reçus, sans attendre le dernier bloc.
+    if (type === "x-pal") {
+      const a = d.slice(start);
+      if (a.length < 5) return;
+      const w = (a[0] << 8) | a[1], h = (a[2] << 8) | a[3], n = a[4];
+      const pixelStart = 5 + 3 * n;
+      if (!w || !h || !n || a.length < pixelStart) return;
+      let c = $("preview").querySelector("canvas[data-progressive]");
+      if (!c || c.width !== w || c.height !== h) {
+        $("preview").replaceChildren();
+        c = document.createElement("canvas");
+        c.dataset.progressive = "true";
+        c.width = w; c.height = h;
+        $("preview").append(c);
+      }
+      const g = c.getContext("2d"), im = g.createImageData(w, h);
+      const count = Math.min(w * h, a.length - pixelStart);
+      for (let i = 0; i < count; i++) {
+        const q = 5 + 3 * a[pixelStart + i];
+        im.data.set([a[q], a[q + 1], a[q + 2], 255], 4 * i);
+      }
+      g.putImageData(im, 0, 0);
+      $("sRx").textContent = `Image en formation : ${Math.floor(100 * count / (w * h))} % des pixels reçus.`;
+      return;
+    }
     if (!type.startsWith("image/")) return;
     let im = $("preview").querySelector("img");
     if (!im) {
@@ -166,9 +192,10 @@ $("listen").onclick = async () => {
   const packet = (x) => {
     let o;
     const u = (i) => (o[i] << 8) | o[i + 1],
+      u32 = (i) => o[i] * 0x1000000 + (o[i + 1] << 16) + (o[i + 2] << 8) + o[i + 3],
       by = receive(x, noise, m, (c) => {
         o = c;
-        return crc(o.subarray(0, m.P + 8)) === u(m.P + 8) && u(2) < u(4) && u(6) <= m.P;
+        return crc(o.subarray(0, m.P + 12)) === u(m.P + 12) && u32(2) < u32(6) && u(10) <= m.P;
       }, memory);
     if (!by) return;
     if (u(0) !== fid) {
@@ -178,9 +205,10 @@ $("listen").onclick = async () => {
       $("preview").textContent = "";
       $("output").value = "";
     }
-    total = u(4);
-    got.set(u(2), Array.from(by.subarray(8, 8 + u(6))));
-    eta = ctx.currentTime + ((total - 1 - u(2)) * L) / FS;
+    total = u32(6);
+    const block = u32(2);
+    got.set(block, Array.from(by.subarray(12, 12 + u(10))));
+    eta = ctx.currentTime + ((total - 1 - block) * L) / FS;
     bar("pRx", got.size / total);
     const map = $("map"),
       g = map.getContext("2d"),

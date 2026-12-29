@@ -103,7 +103,6 @@ async function prepare() {
       } catch (e) {
         note = "image non réductible ici, original envoyé, ";
       }
-    if (blob.size > 4e6) return { error: "Fichier trop gros (4 Mo au plus)." };
     bytes = new Uint8Array(await blob.arrayBuffer());
   } else bytes = enc($("input").value);
   const size = bytes.length;
@@ -137,8 +136,6 @@ async function prepare() {
   data.set([n.length, ...n, t.length, ...t]);
   data.set(bytes, 2 + n.length + t.length);
   const m = mode();
-  if (data.length > 65535 * m.P)
-    return { error: "Trop gros pour ce mode. Passez en mode rapide." };
   return {
     data,
     info: `${note}${size > bytes.length ? (size / 1000).toFixed(1).replace(".", ",") + " Ko compressés en " : ""}${(bytes.length / 1000).toFixed(1).replace(".", ",")} Ko, environ ${fmt((Math.ceil(data.length / m.P) * passes() * pktLen(m)) / FS)}`,
@@ -215,15 +212,23 @@ $("send").onclick = async () => {
       }
       const block = idx % total,
         part = data.subarray(block * m.P, (block + 1) * m.P),
-        by = new Uint8Array(m.P + 10);
-      [id, block, total, part.length].forEach((v, i) => {
-        by[2 * i] = v >> 8;
-        by[2 * i + 1] = v;
-      });
-      by.set(part, 8);
-      const c = crc(by.subarray(0, m.P + 8));
-      by[m.P + 8] = c >> 8;
-      by[m.P + 9] = c;
+        by = new Uint8Array(m.P + 14);
+      by[0] = id >> 8;
+      by[1] = id;
+      const put32 = (at, v) => {
+        by[at] = Math.floor(v / 0x1000000) & 255;
+        by[at + 1] = (v >>> 16) & 255;
+        by[at + 2] = (v >>> 8) & 255;
+        by[at + 3] = v & 255;
+      };
+      put32(2, block);
+      put32(6, total);
+      by[10] = part.length >> 8;
+      by[11] = part.length;
+      by.set(part, 12);
+      const c = crc(by.subarray(0, m.P + 12));
+      by[m.P + 12] = c >> 8;
+      by[m.P + 13] = c;
       play(modulate(by, m));
       idx++;
     }
