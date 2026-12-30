@@ -1,66 +1,45 @@
 <!doctype html>
 <html lang="fr">
-  <head>
-    <meta charset="utf-8" />
-    <meta
-      name="viewport"
-      content="width=device-width, initial-scale=1, viewport-fit=cover"
-    />
-    <title>Angelia</title>
-    <meta
-      name="claude:search"
-      content="Angelia : envoie texte, images, vidéos et fichiers d’un appareil à un autre par le son. Une page émet plusieurs fréquences en parallèle, l’autre calibre le bruit puis décode au micro. Modem acoustique, data over sound."
-    />
-    <link rel="stylesheet" href="style.css" />
-  </head>
-  <body ontouchstart="">
-    <main>
-      <h1>Angelia</h1>
-      <div id="spec" aria-hidden="true"></div>
-      <nav><a href="#emetteur">Émetteur</a><a href="#recepteur">Récepteur</a></nav>
-      <label
-        >Mode
-        <select id="mode">
-          <option value="s">Robuste</option>
-          <option value="r">Rapide</option>
-          <option value="u">Inaudible</option>
-        </select></label
-      >
-      <section id="emetteur">
-        <textarea id="input" placeholder="Texte"></textarea>
-        <label><input type="file" id="file" aria-label="Fichier" /></label>
-        <label
-          >Image
-          <select id="size">
-            <option value="160">Miniature</option>
-            <option value="480">Moyenne</option>
-            <option value="0">Originale</option>
-          </select></label
-        >
-        <label><input type="checkbox" id="lossless" checked /> Sans perte</label>
-        <label><input type="checkbox" id="noisy" /> Milieu bruyant (envoie 3 fois)</label>
-        <button id="send">Émettre</button><button id="stopTx" class="alt">Arrêter</button
-        ><button id="test">Tester le son</button>
-        <div class="bar"><i id="pTx"></i></div>
-        <p id="sTx" role="status"></p>
-      </section>
-      <section id="recepteur">
-        <button id="listen">Calibrer et écouter</button
-        ><button id="stopRx" class="alt">Arrêter</button>
-        <div class="bar"><i id="pRx"></i></div>
-        <p id="sRx" role="status"></p>
-        <canvas id="map" width="600" height="24" hidden aria-label="Blocs reçus"></canvas>
-        <textarea id="output" readonly placeholder="Texte reçu"></textarea>
-        <div id="preview"></div>
-        <button id="save" hidden>Enregistrer le fichier</button>
-      </section>
-      <footer>Codé avec ❤️ par Mathys</footer>
-    </main>
-    <script src="js/modem.js"></script>
-    <script src="js/common.js"></script>
-    <script src="js/compression.js"></script>
-    <script src="js/emitter.js"></script>
-    <script src="js/receiver.js"></script>
-    <script src="js/app.js"></script>
-  </body>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Angelia</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body ontouchstart="">
+<main>
+<h1>Angelia</h1>
+<div id="spec" aria-hidden="true"></div>
+<nav><a href="#emetteur">Émetteur</a><a href="#recepteur">Récepteur</a></nav>
+<label>Contenu
+  <select id="type">
+    <option value="texte">Texte (FSK)</option>
+    <option value="pdf">PDF (OFDM)</option>
+    <option value="image">Image (SSTV)</option>
+    <option value="video">Vidéo (SSTV)</option>
+  </select></label>
+<section id="emetteur">
+  <textarea id="input" placeholder="Texte"></textarea>
+  <label id="fileL"><input type="file" id="file" aria-label="Fichier"></label>
+  <label id="noisyL"><input type="checkbox" id="noisy"> Milieu bruyant (envoie 3 fois)</label>
+  <label id="fpsL">Images par seconde <select id="fps"><option>1</option><option selected>2</option><option>4</option></select></label>
+  <button id="send">Émettre</button><button id="stopTx">Arrêter</button>
+  <div class="bar"><i id="pTx"></i></div>
+  <p id="sTx" role="status"></p>
+</section>
+<section id="recepteur">
+  <button id="listen">Calibrer et écouter</button><button id="stopRx">Arrêter</button>
+  <div class="bar"><i id="pRx"></i></div>
+  <p id="sRx" role="status"></p>
+  <textarea id="output" readonly placeholder="Texte reçu"></textarea>
+  <canvas id="tv" width="160" height="120" aria-label="Image reçue"></canvas>
+  <canvas id="replay" width="80" height="60" aria-label="Vidéo reçue"></canvas>
+  <button id="save" hidden></button>
+</section>
+<footer>Codé avec ❤️ par Mathys</footer>
+</main>
+<script src="js/modem.js"></script>
+<script src="js/common.js"></script>
+<script src="js/app.js"></script>
+</body>
 </html>
