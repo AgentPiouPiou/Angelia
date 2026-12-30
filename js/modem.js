@@ -7,10 +7,14 @@ const FS = 48000,
   CH = 2048,
   HEAD = 2560;
 const MODES = {
-  s: { lo: 32, C: 96, P: 64, end: 1100 },
-  r: { lo: 64, C: 192, P: 256, end: 2600 },
-  u: { lo: 430, C: 32, P: 32, end: 20000, cut: 19700 },
+  s: { lo: 32, C: 96, P: 64 },
+  r: { lo: 32, C: 256, P: 512, cp: 256, k: 2 / 3 },
+  t: { lo: 32, C: 320, P: 1024, cp: 128, k: 2 / 3 },
+  u: { lo: 384, C: 64, P: 128, k: 2 / 3, cut: 17500 },
 };
+const KEEP = [1, 1, 0, 1, 1, 0], // poinçonnage : taux 3/4
+  cpl = (m) => m.cp || CP,
+  slen = (m) => NF + cpl(m);
 function fft(re, im, inv) {
   const n = re.length;
   for (let i = 1, j = 0; i < n; i++) {
@@ -97,15 +101,15 @@ function viterbi(l) {
 }
 const SCR = (() => {
   let x = 12345;
-  return Array.from({ length: 8000 }, () => {
+  return Array.from({ length: 16000 }, () => {
     x ^= x << 13;
     x ^= x >>> 17;
     x ^= x << 5;
     return x & 1;
   });
 })();
-const nsym = (m) => Math.ceil(((m.P + 14) * 8 + 6) / m.C),
-  pktLen = (m) => HEAD + (nsym(m) + 1) * SL;
+const nsym = (m) => Math.ceil((((m.P + 14) * 8 + 6) * (m.k || 1)) / m.C),
+  pktLen = (m) => HEAD + (nsym(m) + 1) * slen(m);
 function chirp(m) {
   const f0 = (m.lo * FS) / NF,
     f1 = ((m.lo + m.C) * FS) / NF,
@@ -124,7 +128,7 @@ function modulate(by, m) {
     nb = ns * 2 * m.C,
     bits = [];
   for (const b of by) for (let i = 7; i >= 0; i--) bits.push((b >> i) & 1);
-  const code = encode(bits),
+  const code = encode(bits).filter((_, i) => !m.k || KEEP[i % 6]),
     air = new Uint8Array(nb);
   for (let j = 0; j < nb; j++) air[(j * 389) % nb] = (code[j] || 0) ^ SCR[j];
   const out = new Float32Array(pktLen(m)),
@@ -145,8 +149,8 @@ function modulate(by, m) {
       im[m.lo + k] = Math.sin(ph[k]);
     }
     fft(re, im, true);
-    for (let n = 0; n < SL; n++)
-      out[HEAD + s * SL + n] = Math.max(-0.9, Math.min(0.9, re[(n + NF - CP) % NF] * g));
+    for (let n = 0; n < slen(m); n++)
+      out[HEAD + s * slen(m) + n] = Math.max(-0.9, Math.min(0.9, re[(n + NF - cpl(m)) % NF] * g));
   }
   if (m.cut) highpass(out, m.cut);
   return out;
@@ -178,7 +182,7 @@ function demodulate(x, noise, m, h, careful) {
   for (let s = 0; s <= ns; s++) {
     const re = new Float64Array(NF),
       im = new Float64Array(NF),
-      at = HEAD + s * SL + CP - 96;
+      at = HEAD + s * slen(m) + cpl(m) - Math.min(96, cpl(m) / 4);
     for (let n = 0; n < NF; n++) re[n] = x[at + n];
     fft(re, im);
     const R = re.slice(m.lo, m.lo + m.C),
@@ -227,7 +231,11 @@ function demodulate(x, noise, m, h, careful) {
   }
   if (careful) weigh(x1, y1, noise, m.C, ns, llr);
   const soft = new Float64Array(2 * ((m.P + 14) * 8 + 6));
-  for (let j = 0; j < soft.length; j++) soft[j] = llr[(j * 389) % nb] * (SCR[j] ? -1 : 1);
+  for (let j = 0, a = 0; j < soft.length; j++)
+    if (!m.k || KEEP[j % 6]) {
+      soft[j] = llr[(a * 389) % nb] * (SCR[a] ? -1 : 1);
+      a++;
+    }
   return soft;
 }
 function toBytes(soft, m) {

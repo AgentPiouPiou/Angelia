@@ -1,83 +1,69 @@
-// Texte en FSK, PDF en OFDM, image et vidéo en SSTV
-const M = MODES.s, BIT = 960, HOP = 96, PX = 24, SYNC = 240;
+// Tout passe par l’OFDM : un nom, puis le contenu compressé
 let ctx, src, rx, anim, loop, received;
-const type = () => $("type").value;
+const M = () => MODES[$("speed").value], type = () => $("type").value;
 const say = (id, t) => ($(id).textContent = t);
-const join = (parts) => {
-  const o = new Float32Array(parts.reduce((a, p) => a + p.length, 0));
-  let at = 0;
-  for (const p of parts) { o.set(p, at); at += p.length; }
-  return o;
-};
-
-/* ---------- Émission ---------- */
-function tones(list) { // [fréquence, nombre d'échantillons]
-  const o = new Float32Array(list.reduce((a, t) => a + t[1], 0));
-  let p = 0, i = 0;
-  for (const [f, n] of list)
-    for (let k = 0; k < n; k++) { p += (2 * Math.PI * f) / FS; o[i++] = 0.6 * Math.sin(p); }
-  return o;
-}
-function fsk(text) { // 400 Hz = 0, 1000 Hz = 1
-  const l = [[1000, FS / 2]];
-  for (const b of enc(text)) {
-    l.push([400, BIT]);
-    for (let i = 0; i < 8; i++) l.push([(b >> i) & 1 ? 1000 : 400, BIT]);
-    l.push([1000, 2 * BIT]);
-  }
-  l.push([1000, FS / 4]);
-  return tones(l);
-}
-async function ofdm(file) {
-  const z = await pipe(file, new CompressionStream("deflate-raw"));
-  if (z.length > 2e5) throw new Error("Fichier trop lourd (200 Ko maximum après compression).");
-  const name = enc(file.name).slice(0, 100), data = new Uint8Array(1 + name.length + z.length);
-  data.set([name.length, ...name]);
-  data.set(z, 1 + name.length);
-  const total = Math.ceil(data.length / M.P), id = crc(data), parts = [];
-  for (let i = 0; i < total; i++) {
-    const by = new Uint8Array(M.P + 14), d = new DataView(by.buffer),
-      part = data.subarray(i * M.P, (i + 1) * M.P);
-    d.setUint16(0, id); d.setUint32(2, i); d.setUint32(6, total); d.setUint16(10, part.length);
-    by.set(part, 12);
-    d.setUint16(M.P + 12, crc(by.subarray(0, M.P + 12)));
-    parts.push(modulate(by, M));
-  }
-  const all = $("noisy").checked ? [...parts, ...parts, ...parts] : parts;
-  return join([...all, new Float32Array(FS / 2)]);
-}
-function pixels(el, w, h) {
-  const c = document.createElement("canvas"), ew = el.videoWidth || el.width, eh = el.videoHeight || el.height,
-    k = Math.min(w / ew, h / eh);
+function canvas(w, h) {
+  const c = document.createElement("canvas");
   c.width = w; c.height = h;
-  const g = c.getContext("2d");
-  g.fillRect(0, 0, w, h);
-  g.drawImage(el, (w - ew * k) / 2, (h - eh * k) / 2, ew * k, eh * k);
-  return g.getImageData(0, 0, w, h);
+  return c;
 }
-// 1500 Hz = noir, 2300 Hz = blanc ; la durée du signal de départ indique image ou vidéo
-function sstv({ width: w, height: h, data: d }, lead) {
-  const l = [[1900, 9600], [1200, lead]];
-  for (let y = 0; y < h; y++) {
-    l.push([1200, SYNC]);
-    for (let c = 0; c < 3; c++)
-      for (let x = 0; x < w; x++) l.push([1500 + (d[4 * (y * w + x) + c] * 800) / 255, PX]);
+const toBlob = (c) => new Promise((ok) => {
+  const f = $("format").value;
+  const t = "image/" + (f === "original" ? "jpeg" : f), q = +$("quality").value;
+  // Safari ne sait pas créer de WebP : on repasse alors en JPEG
+  c.toBlob((b) => (b.type === t ? ok(b) : c.toBlob(ok, "image/jpeg", q)), t, q);
+});
+const ext = (b) => b.type.split("/")[1];
+
+async function content() {
+  const t = type(), f = $("file").files[0], max = +$("size").value;
+  if (t === "texte") {
+    if (!$("input").value) throw new Error("Écrivez un texte.");
+    return ["t", enc($("input").value)];
   }
-  return tones(l);
-}
-async function video(file) {
+  if (!f) throw new Error("Choisissez un fichier.");
+  if (t === "fichier" || (t === "image" && $("format").value === "original")) return [f.name, f];
+  if (t === "image") {
+    const img = await createImageBitmap(f), k = Math.min(1, max / Math.max(img.width, img.height)),
+      c = canvas(Math.round(img.width * k), Math.round(img.height * k));
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    const b = await toBlob(c);
+    return ["i." + ext(b), b];
+  }
+  // vidéo : les images sont rangées sur une seule planche, bien plus légère
   const v = document.createElement("video");
   v.muted = v.playsInline = true;
   v.preload = "auto";
-  v.src = URL.createObjectURL(file);
+  v.src = URL.createObjectURL(f);
   await new Promise((ok, ko) => { v.onloadeddata = ok; v.onerror = ko; v.load(); });
-  const fps = +$("fps").value, n = Math.min(8, Math.max(1, Math.floor(v.duration * fps))), parts = [];
+  const fps = +$("fps").value, n = Math.min(24, Math.max(1, Math.floor(v.duration * fps))),
+    w = Math.min(320, max), h = Math.round((w * v.videoHeight) / v.videoWidth),
+    c = canvas(4 * w, Math.ceil(n / 4) * h), g = c.getContext("2d");
   for (let i = 0; i < n; i++) {
     await new Promise((ok) => { v.onseeked = ok; v.currentTime = i / fps + 0.01; });
-    parts.push(sstv(pixels(v, 80, 60), 2880));
+    g.drawImage(v, (i % 4) * w, Math.floor(i / 4) * h, w, h);
   }
-  return join(parts);
+  const b = await toBlob(c);
+  return [`v_${n}_${fps}.${ext(b)}`, b];
 }
+async function packets() {
+  const m = M(), [name, body] = await content(),
+    z = await pipe(body, new CompressionStream("deflate-raw")),
+    head = enc(name).slice(0, 100), data = new Uint8Array(1 + head.length + z.length);
+  data.set([head.length, ...head]);
+  data.set(z, 1 + head.length);
+  const total = Math.ceil(data.length / m.P);
+  return { m, data, total, secs: (total * pktLen(m)) / FS };
+}
+async function estimate() {
+  try {
+    const p = await packets();
+    say("sTx", `${(p.data.length / 1024).toFixed(1)} Ko, environ ${fmt(p.secs)}.`);
+  } catch (e) {
+    say("sTx", "");
+  }
+}
+
 function stopTx() {
   if (src) { src.onended = null; src.stop(); src = null; }
   cancelAnimationFrame(anim);
@@ -89,66 +75,59 @@ function play(o) {
   b.getChannelData(0).set(o);
   src = ctx.createBufferSource();
   src.buffer = b;
+  src.loop = $("repeat").checked;
   src.connect(ctx.destination);
   src.onended = () => { stopTx(); bar("pTx", 1); say("sTx", "Envoi terminé."); };
   const t0 = ctx.currentTime;
   src.start();
   const tick = () => {
-    const t = ctx.currentTime - t0, at = Math.floor(t * FS);
+    const e = ctx.currentTime - t0, t = e % b.duration, at = Math.floor(t * FS);
     bar("pTx", t / b.duration);
-    say("sTx", `Émission, temps restant ${fmt(Math.max(0, b.duration - t))}.`);
+    say("sTx", `${e > b.duration ? "Répétition" : "Émission"}, temps restant ${fmt(b.duration - t)}.`);
     light((j) => Math.abs(o[at + j * 8] || 0));
     anim = requestAnimationFrame(tick);
   };
   tick();
 }
 
-/* ---------- Réception ---------- */
-function fskRx() {
-  const s = [], v = [], bytes = [];
-  let cal = 0, noise = 0;
-  const power = (at, f) => {
-    let re = 0, im = 0;
-    for (let k = 0; k < 480; k++) {
-      const a = (2 * Math.PI * f * k) / FS;
-      re += s[at + k] * Math.cos(a); im += s[at + k] * Math.sin(a);
-    }
-    return Math.hypot(re, im) / 240;
+async function show(blob, name) {
+  const img = await createImageBitmap(blob), tv = $("tv"), g = tv.getContext("2d"),
+    [kind, n, fps] = name.split(/[_.]/), video = kind === "v" && +n > 0,
+    w = video ? img.width / 4 : img.width, h = video ? img.height / Math.ceil(n / 4) : img.height;
+  tv.width = w; tv.height = h; tv.hidden = false;
+  let i = 0;
+  const draw = () => {
+    const k = video ? i++ % n : 0;
+    g.drawImage(img, (k % 4) * w, Math.floor(k / 4) * h, w, h, 0, 0, w, h);
   };
-  return (x) => {
-    s.push(...x);
-    let at = 0;
-    for (; at + 480 <= s.length; at += HOP) {
-      const a = power(at, 400), b = power(at, 1000), top = Math.max(a, b);
-      if (cal < 1000) { // 2 secondes de bruit ambiant
-        noise += top;
-        if (++cal === 1000) { noise = Math.max(0.004, noise / 250); say("sRx", "J’écoute."); }
-        continue;
-      }
-      v.push(top < noise ? -1 : b > a ? 1 : 0);
-    }
-    s.splice(0, at);
-    let i = 1;
-    while (i + 96 < v.length) {
-      if (v[i - 1] === 1 && v[i] === 0 && v[i + 5] === 0 && v[i + 95] === 1) {
-        let c = 0;
-        for (let k = 0; k < 8; k++) if (v[i + 15 + 10 * k] === 1) c |= 1 << k;
-        bytes.push(c);
-        $("output").value = dec(bytes);
-        i += 92;
-      } else i++;
-    }
-    v.splice(0, i - 1);
-  };
+  draw();
+  if (video) loop = setInterval(draw, 1000 / fps);
 }
-function ofdmRx() {
-  const ref = makeRef(M), L = pktLen(M), noise = new Float64Array(M.C), got = new Map(), memory = [], s = [];
+async function finish(all) {
+  const n = all[0], name = dec(all.slice(1, 1 + n)),
+    out = await pipe(all.slice(1 + n), new DecompressionStream("deflate-raw"));
+  say("sRx", "Reçu et vérifié.");
+  if (name === "t") {
+    $("output").value = dec(out);
+    $("output").hidden = false;
+    return;
+  }
+  const e = name.split(".").pop().toLowerCase().replace("jpg", "jpeg"),
+    mime = e === "pdf" ? "application/pdf" : /^(jpeg|png|webp|gif)$/.test(e) ? "image/" + e : "application/octet-stream",
+    blob = new Blob([out], { type: mime });
+  received = { filename: name, data: blob };
+  $("save").textContent = "Enregistrer " + name;
+  $("save").hidden = false;
+  if (mime.startsWith("image/")) show(blob, name);
+}
+function decoder(m) {
+  const ref = makeRef(m), L = pktLen(m), noise = new Float64Array(m.C), got = new Map(), memory = [], s = [];
   let cal = 0, hit = -1, id;
-  const packet = async (x) => {
-    const by = receive(x, noise, M, (c) => {
+  const packet = (x) => {
+    const by = receive(x, noise, m, (c) => {
       const d = new DataView(c.buffer);
-      return crc(c.subarray(0, M.P + 12)) === d.getUint16(M.P + 12) &&
-        d.getUint32(2) < d.getUint32(6) && d.getUint16(10) <= M.P;
+      return crc(c.subarray(0, m.P + 12)) === d.getUint16(m.P + 12) &&
+        d.getUint32(2) < d.getUint32(6) && d.getUint16(10) <= m.P;
     }, memory);
     if (!by) return;
     const d = new DataView(by.buffer), total = d.getUint32(6);
@@ -160,13 +139,7 @@ function ofdmRx() {
     const all = Uint8Array.from(Array.from({ length: total }, (_, i) => got.get(i)).flat());
     closeRx();
     if (crc(all) !== id) return say("sRx", "Vérification échouée, relancez.");
-    const n = all[0], name = dec(all.slice(1, 1 + n)),
-      out = await pipe(all.slice(1 + n), new DecompressionStream("deflate-raw")),
-      a = $("save");
-    received = { filename: name, data: new Blob([out], { type: /\.pdf$/i.test(name) ? "application/pdf" : "application/octet-stream" }) };
-    a.textContent = "Enregistrer " + name;
-    a.hidden = false;
-    say("sRx", "Reçu et vérifié.");
+    finish(all);
   };
   return (x) => {
     s.push(...x);
@@ -182,80 +155,14 @@ function ofdmRx() {
       if (s.length < 8192) return;
       const [r, i] = spectrum(s.slice(0, 8192));
       if (cal < 23) {
-        for (let k = 0; k < M.C; k++) noise[k] += r[8 * (M.lo + k)] ** 2 + i[8 * (M.lo + k)] ** 2;
+        for (let k = 0; k < m.C; k++) noise[k] += r[8 * (m.lo + k)] ** 2 + i[8 * (m.lo + k)] ** 2;
         if (++cal === 23) {
-          const av = noise.reduce((a, v) => a + v) / M.C;
+          const av = noise.reduce((a, v) => a + v) / m.C;
           noise.forEach((v, k) => (noise[k] = v + av + 1e-9));
           say("sRx", "J’écoute.");
         }
-      } else hit = findChirp(r, i, M, ref);
+      } else hit = findChirp(r, i, m, ref);
       if (hit < 0) s.splice(0, 4096);
-    }
-  };
-}
-function sstvRx() {
-  const ma = () => {
-    const r = new Float64Array(14);
-    let sum = 0, i = 0;
-    return (v) => { sum += v - r[i]; r[i] = v; i = (i + 1) % 14; return sum / 14; };
-  };
-  const i1 = ma(), i2 = ma(), q1 = ma(), q2 = ma(), tv = $("tv"), g = tv.getContext("2d"), frames = [];
-  let n = 0, pr = 0, pi = 0, cal = 0, gate = 0, run = 0, img = null, q = [], shown = 0;
-  clearInterval(loop);
-  const draw = () => {
-    const { w, h, y } = img, L = SYNC + 3 * w * PX;
-    let t = 100;
-    if (y) // recalage sur la synchro de ligne
-      for (let i = 4; i < 196; i++)
-        if (q[i - 1] < 1350 && q[i] >= 1350) { t = i; break; }
-    const row = g.createImageData(w, 1);
-    for (let x = 0; x < w; x++) {
-      for (let c = 0; c < 3; c++) {
-        const at = t + (c * w + x) * PX;
-        let f = 0;
-        for (let k = 4; k < 20; k++) f += q[at + k];
-        row.data[4 * x + c] = ((f / 16 - 1500) * 255) / 800;
-      }
-      row.data[4 * x + 3] = 255;
-    }
-    g.putImageData(row, 0, y);
-    q.splice(0, t + L - 100);
-    bar("pRx", ++img.y / h);
-    if (img.y < h) return;
-    if (w === 80) {
-      frames.push(g.getImageData(0, 0, w, h));
-      const c = $("replay");
-      c.hidden = false;
-      clearInterval(loop);
-      loop = setInterval(() => c.getContext("2d").putImageData(frames[shown++ % frames.length], 0, 0), 500);
-      say("sRx", `${frames.length} images de la vidéo reçues.`);
-    } else say("sRx", "Image reçue.");
-    img = null;
-    q = [];
-  };
-  return (x) => {
-    for (const v of x) {
-      const a = (2 * Math.PI * 1900 * (n++ % 480)) / FS,
-        re = i2(i1(v * Math.cos(a))), im = q2(q1(-v * Math.sin(a))), amp = Math.hypot(re, im);
-      const f = amp > gate ? 1900 + (Math.atan2(im * pr - re * pi, re * pr + im * pi) * FS) / (2 * Math.PI) : 1900;
-      pr = re; pi = im;
-      if (cal < 2 * FS) {
-        gate += amp;
-        if (++cal === 2 * FS) { gate = Math.max(0.002, (3 * gate) / cal); say("sRx", "J’écoute."); }
-      } else if (img) {
-        q.push(f);
-        if (q.length > SYNC + 3 * img.w * PX + 200) draw();
-      } else if (f < 1350) run++;
-      else {
-        if (run > 960) {
-          const small = run > 2400;
-          img = { w: small ? 80 : 160, h: small ? 60 : 120, y: 0 };
-          tv.width = img.w; tv.height = img.h;
-          q = [...Array(100).fill(1200), f];
-          say("sRx", "Réception de l’image…");
-        }
-        run = 0;
-      }
     }
   };
 }
@@ -267,25 +174,35 @@ function closeRx() {
   rx.ac.close();
   rx = null;
 }
-
-/* ---------- Interface ---------- */
+function clear() {
+  clearInterval(loop);
+  bar("pRx", 0);
+  $("output").hidden = $("tv").hidden = $("save").hidden = true;
+}
 function ui() {
-  const t = type(), r = location.hash === "#recepteur", sstvMode = t === "image" || t === "video";
-  stopTx(); closeRx(); clearInterval(loop); bar("pRx", 0); say("sRx", ""); say("sTx", "");
+  const t = type(), r = location.hash === "#recepteur", visual = t === "image" || t === "video";
+  stopTx(); closeRx(); clear(); say("sRx", ""); say("sTx", "");
   $("emetteur").hidden = r;
   $("recepteur").hidden = !r;
-  $("input").hidden = $("output").hidden = t !== "texte";
+  $("input").hidden = t !== "texte";
   $("fileL").hidden = t === "texte";
-  $("file").accept = { pdf: ".pdf", image: "image/*", video: "video/*" }[t] || "";
-  $("noisyL").hidden = t !== "pdf";
+  $("file").accept = { image: "image/*", video: "video/*" }[t] || "";
+  $("opts").hidden = !visual;
   $("fpsL").hidden = t !== "video";
-  $("tv").hidden = !sstvMode;
-  $("replay").hidden = $("save").hidden = true;
   document.querySelectorAll("nav a").forEach((a) =>
     a.hash === (r ? "#recepteur" : "#emetteur") ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
 }
-$("type").onchange = () => { $("file").value = ""; try { localStorage.setItem("type", type()); } catch (e) {} ui(); };
-try { $("type").value = localStorage.getItem("type") || "texte"; } catch (e) {}
+for (const id of ["type", "speed"]) {
+  try { $(id).value = localStorage.getItem(id) || $(id).value; } catch (e) {}
+  if ($(id).selectedIndex < 0) $(id).selectedIndex = 0;
+  $(id).onchange = () => {
+    try { localStorage.setItem(id, $(id).value); } catch (e) {}
+    if (id === "type") $("file").value = "";
+    ui();
+    if (location.hash !== "#recepteur") estimate();
+  };
+}
+for (const id of ["input", "file", "format", "size", "quality", "fps"]) $(id).onchange = estimate;
 onhashchange = ui;
 ui();
 $("send").onclick = async () => {
@@ -293,24 +210,27 @@ $("send").onclick = async () => {
   session("playback");
   ctx = ctx || new AC({ sampleRate: FS });
   ctx.resume(); awake();
-  const t = type(), f = $("file").files[0];
-  if (t === "texte" ? !$("input").value : !f)
-    return say("sTx", t === "texte" ? "Écrivez un texte." : "Choisissez un fichier.");
   say("sTx", "Préparation…");
   try {
-    play(t === "texte" ? fsk($("input").value)
-      : t === "pdf" ? await ofdm(f)
-      : t === "image" ? sstv(pixels(await createImageBitmap(f), 160, 120), 1440)
-      : await video(f));
+    const { m, data, total, secs } = await packets();
+    if (secs > 600) throw new Error("Plus de 10 min : réduisez le fichier ou accélérez.");
+    const id = crc(data), L = pktLen(m), o = new Float32Array(total * L + FS / 4);
+    for (let i = 0; i < total; i++) {
+      const by = new Uint8Array(m.P + 14), d = new DataView(by.buffer),
+        part = data.subarray(i * m.P, (i + 1) * m.P);
+      d.setUint16(0, id); d.setUint32(2, i); d.setUint32(6, total); d.setUint16(10, part.length);
+      by.set(part, 12);
+      d.setUint16(m.P + 12, crc(by.subarray(0, m.P + 12)));
+      o.set(modulate(by, m), i * L);
+    }
+    play(o);
   } catch (e) {
     say("sTx", e.message || "Fichier illisible.");
   }
 };
 $("stopTx").onclick = () => { stopTx(); say("sTx", "Émission arrêtée."); };
 $("listen").onclick = async () => {
-  stopTx(); closeRx();
-  $("output").value = "";
-  $("save").hidden = $("replay").hidden = true;
+  stopTx(); closeRx(); clear();
   let stream;
   try {
     session("play-and-record");
@@ -322,8 +242,7 @@ $("listen").onclick = async () => {
   }
   const ac = new AC({ sampleRate: FS });
   await ac.resume(); awake();
-  const t = type(), feed = t === "texte" ? fskRx() : t === "pdf" ? ofdmRx() : sstvRx(),
-    node = ac.createScriptProcessor(4096, 1, 1), source = ac.createMediaStreamSource(stream);
+  const feed = decoder(M()), node = ac.createScriptProcessor(4096, 1, 1), source = ac.createMediaStreamSource(stream);
   node.onaudioprocess = (e) => feed(e.inputBuffer.getChannelData(0));
   source.connect(node);
   node.connect(ac.destination);
