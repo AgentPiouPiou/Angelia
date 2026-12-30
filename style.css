@@ -253,3 +253,4 @@ section,
 [hidden] { display: none !important; }
 canvas { display: block; width: 100%; margin-top: 0.75rem; border: 1px solid var(--ink); image-rendering: pixelated; }
 #save { display: block; color: var(--acc); margin-top: 0.75rem; }
+#tv { image-rendering: auto; }
